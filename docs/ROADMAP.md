@@ -5,13 +5,67 @@
 
 ## Where I left off
 
+- _2026-11-15_ — Adversarial security review completed (Issue #1). Reached final consensus
+  on a 4-tier security hardening plan addressing prompt injection, client endpoint gates,
+  dangerous environment variables, and git metadata protection.
 - _2026-11-15_ — Initial MVP. All checks green (ruff, strict pyright, 99 tests, ~92% coverage).
-  **Not yet run against a real `goose acp`** — the sandbox it was built in could not download
-  the goose binary. Every protocol path is exercised against `tests/fake_agent.py` instead.
+  **Not yet run against a real `goose acp`** — every protocol path is exercised against
+  `tests/fake_agent.py`.
 - Code lives at https://github.com/dcode/honk (`main`).
-- **Next step:** install goose on a real machine, run `honk doctor`, then `honk`, and work
-  through the "Validate against real Goose" checklist below. Expect small schema/behaviour
-  surprises (e.g. which session updates goose actually sends, how it renders `resource_link`).
+- **Next step:** Execute Tier 1 security hardening (permission dialog visibility, git polling
+  flags, `fetch` default removal) and validate against real Goose.
+
+## Security Hardening (from Issue #1)
+
+```mermaid
+flowchart TD
+    subgraph T1["Tier 1: Immediate Safety & Hardening"]
+        A1["VULN-08: Full scrollable raw_input in dialog"]
+        A2["VULN-03a: git -c core.fsmonitor=false --no-optional-locks"]
+        A3["VULN-05: Remove fetch from default auto_approve"]
+    end
+
+    subgraph T2["Tier 2: Core Boundaries & Enforcements"]
+        B1["Capability toggles ([client] fs, terminal)"]
+        B2["VULN-01: Exact-match confirmation on fs/write & terminal/create"]
+        B3["VULN-02: Drop shell fallback + dangerous-env confirmation"]
+        B4["VULN-03b: Hard block .git/hooks, config, modules & config dirs"]
+        B5["VULN-04: kind+name keying, turn-scoped execute, /permissions"]
+    end
+
+    subgraph T3["Tier 3: Sanitization & Robustness"]
+        C1["VULN-06: Confine @mention embedding to workspace"]
+        C2["VULN-07: Streamed file reads + 1MB terminal clamp"]
+        C3["VULN-09: Sanitize context delimiters"]
+    end
+
+    subgraph T4["Tier 4: Documentation"]
+        D1["Threat model section in docs/ARCHITECTURE.md"]
+        D2["Track all items in docs/ROADMAP.md"]
+    end
+
+    T1 --> T2 --> T3 --> T4
+```
+
+### Tier 1: Immediate Safety & Hardening
+- [ ] **VULN-08**: Full, scrollable `raw_input` in permission dialog, displayed above agent title with "N more lines" indicator
+- [ ] **VULN-03a**: Add `-c core.fsmonitor=false --no-optional-locks` and `GIT_OPTIONAL_LOCKS=0` to all honk-initiated git calls
+- [ ] **VULN-05**: Remove `fetch` from default `auto_approve` list in config and example template
+
+### Tier 2: Core Boundaries & Enforcements
+- [ ] **Capability toggles**: Add `[client] fs = "read-write" | "read-only" | "off"` and `terminal = true | false`; reject disabled capabilities with `method_not_found`
+- [ ] **VULN-01**: Honk-side confirmation for `fs/write_text_file` and `terminal/create`; skip only on exact match with user-approved tool call; reject when no turn is active
+- [ ] **VULN-02**: Drop `create_subprocess_shell` fallback in `TerminalManager`; force named confirmation on dangerous loader/interpreter env vars (`LD_*`, `DYLD_*`, `PYTHON*`, `NODE_OPTIONS`, `BASH_ENV`, `PATH`, etc.) unless `--yolo`
+- [ ] **VULN-03b**: Hard block writes to `**/.git/{hooks,config,info}/**`, `.gitmodules`, honk config dir, and VS Code user settings dir (resolved, case-insensitive, worktree-aware); confirmation prompt for `.vscode/`, `.idea/`, `.venv/`, `.env*`, `.envrc`
+- [ ] **VULN-04**: Key permission cache on `kind + name` only; warn on broad `execute` tools; directory-scoped grants when locations provided; `execute` grants expire at turn end; show standing grants in status bar; add `/permissions` command
+
+### Tier 3: Sanitization & Robustness
+- [ ] **VULN-06**: Restrict `@mention` auto-embedding to workspace files; require confirmation before attaching outside-workspace or deny-listed paths (`~/.ssh`, `~/.aws`, `.env*`); show attachments before sending
+- [ ] **VULN-07**: Check `is_file()`, stream file reads with size cap, and clamp `output_byte_limit` to 1 MB maximum
+- [ ] **VULN-09**: Sanitize/escape or drop XML-like tag wrapper around `<editor-context>`
+
+### Tier 4: Documentation
+- [ ] Threat model section in `docs/ARCHITECTURE.md` (local and remote/containerized topologies, IPI primary threat model, boundaries, cloud metadata guidance)
 
 ## Validate against real Goose (do this first)
 
@@ -53,9 +107,8 @@
 - [ ] **Session picker**: `session/list` (if supported) for `/load` without knowing the id
 - [ ] **Live terminal output** inside tool-call widgets (poll `TerminalManager` for embedded
       `terminal` content instead of just showing the id)
-- [ ] **Diff review for client writes**: optionally show a diff + confirm before
-      `fs/write_text_file` writes
-- [ ] **Persist "allow always"** decisions per workspace (opt-in)
+- [ ] **Diff review for client writes**: (absorbed into Tier 2 VULN-01 confirmation gate)
+- [ ] ~~**Persist "allow always"** decisions per workspace~~ (dropped per security review on Issue #1: permissions remain ephemeral)
 - [ ] **Transcript export** (`/save` to markdown)
 - [ ] Image paste / `@image.png` as `ImageContentBlock` when the agent supports images
 
