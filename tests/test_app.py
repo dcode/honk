@@ -265,7 +265,7 @@ async def test_context_bar(config: Config, workspace: Path) -> None:
             source="vscode", editors=[OpenEditor(Path("/x/y.py"), active=True)]
         )
         app._render_context_bar()  # pyright: ignore[reportPrivateUsage]
-        assert "/x/y.py" in str(app.query_one("#context-bar", Static).render())
+        assert str(Path("/x/y.py")) in str(app.query_one("#context-bar", Static).render())
 
         # The editor context is sent along with prompts.
         await submit(pilot, "echo ctx")
@@ -299,5 +299,5 @@ def test_fmt_tokens(n: int, s: str) -> None:
 
 
 def test_short_path() -> None:
-    assert short_path(Path.home() / "x").startswith("~/")
-    assert short_path(Path("/opt/x")) == "/opt/x"
+    assert short_path(Path.home() / "x") == str(Path("~") / "x")
+    assert short_path(Path("/opt/x")) == str(Path("/opt/x"))

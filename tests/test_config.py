@@ -25,7 +25,7 @@ def test_explicit_missing_file_raises(tmp_path: Path) -> None:
 
 def test_example_config_parses(tmp_path: Path) -> None:
     p = tmp_path / "c.toml"
-    p.write_text(EXAMPLE_CONFIG)
+    p.write_text(EXAMPLE_CONFIG, encoding="utf-8")
     assert load_config(p) == Config()
 
 

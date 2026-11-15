@@ -49,7 +49,7 @@ CONTEXT_REFRESH_SECONDS = 5.0
 
 def short_path(path: Path) -> str:
     try:
-        return "~/" + str(path.relative_to(Path.home()))
+        return str(Path("~") / path.relative_to(Path.home()))
     except ValueError:
         return str(path)
 

@@ -63,7 +63,7 @@ def test_editor_context_text(workspace: Path) -> None:
     assert txt is not None
     assert "Active file in the user's editor: main.py" in txt
     assert "Other open editor tabs: b.py" in txt
-    assert "/elsewhere/x.py" in txt
+    assert str(Path("/elsewhere/x.py")) in txt
     assert editor_context_text(EditorSnapshot(source="none"), workspace) is None
 
 
