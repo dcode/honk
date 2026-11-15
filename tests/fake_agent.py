@@ -1,0 +1,273 @@
+"""A scripted ACP agent used by tests (and for trying the UI without goose).
+
+Run as: ``python tests/fake_agent.py``. Behaviour is keyed off the prompt text:
+
+* ``echo <text>``      -> streams the text back as an agent message
+* ``tool``             -> emits a tool call, a plan, and completes it
+* ``permission``       -> asks for permission, reports the chosen option
+* ``write <path>``     -> writes "hello" to <path> via client fs/write_text_file
+* ``read <path>``      -> reads <path> via fs/read_text_file and echoes it
+* ``term <cmd...>``    -> runs a command through the client terminal API
+* ``slow``             -> waits until cancelled
+* ``fail``             -> raises an internal error
+"""
+
+from __future__ import annotations
+
+import asyncio
+import shlex
+import sys
+from typing import TYPE_CHECKING, Any
+
+from acp import PROTOCOL_VERSION, RequestError, run_agent
+from acp.schema import (
+    AgentCapabilities,
+    AgentMessageChunk,
+    AgentPlanUpdate,
+    AgentThoughtChunk,
+    AvailableCommand,
+    AvailableCommandsUpdate,
+    ContentToolCallContent,
+    CurrentModeUpdate,
+    FileEditToolCallContent,
+    Implementation,
+    InitializeResponse,
+    LoadSessionResponse,
+    NewSessionResponse,
+    PermissionOption,
+    PlanEntry,
+    PromptCapabilities,
+    PromptResponse,
+    SessionConfigOptionBoolean,
+    SessionConfigOptionSelect,
+    SessionConfigSelectOption,
+    SessionMode,
+    SessionModeState,
+    SetSessionConfigOptionResponse,
+    SetSessionModeResponse,
+    TextContentBlock,
+    ToolCallLocation,
+    ToolCallProgress,
+    ToolCallStart,
+    ToolCallUpdate,
+    UsageUpdate,
+)
+
+if TYPE_CHECKING:
+    from acp.interfaces import Client
+
+
+def text(t: str) -> TextContentBlock:
+    return TextContentBlock(type="text", text=t)
+
+
+class FakeAgent:
+    def __init__(self) -> None:
+        self.client: Client | None = None
+        self.cancelled: dict[str, asyncio.Event] = {}
+        self.model = "small"
+
+    def on_connect(self, conn: Client) -> None:
+        self.client = conn
+
+    async def initialize(self, protocol_version: int, **_: Any) -> InitializeResponse:
+        return InitializeResponse(
+            protocol_version=min(protocol_version, PROTOCOL_VERSION),
+            agent_capabilities=AgentCapabilities(
+                load_session=True, prompt_capabilities=PromptCapabilities(embedded_context=True)
+            ),
+            agent_info=Implementation(name="fake", title="Fake Agent", version="9.9"),
+        )
+
+    def _options(self) -> list[SessionConfigOptionSelect | SessionConfigOptionBoolean]:
+        return [
+            SessionConfigOptionSelect(
+                id="model",
+                name="Model",
+                category="model",
+                type="select",
+                current_value=self.model,
+                options=[
+                    SessionConfigSelectOption(value="small", name="Small"),
+                    SessionConfigSelectOption(value="large", name="Large"),
+                ],
+            )
+        ]
+
+    def _modes(self) -> SessionModeState:
+        return SessionModeState(
+            current_mode_id="ask",
+            available_modes=[
+                SessionMode(id="ask", name="Ask"),
+                SessionMode(id="auto", name="Auto", description="no prompts"),
+            ],
+        )
+
+    async def new_session(self, cwd: str, **_: Any) -> NewSessionResponse:
+        sid = f"sess-{len(self.cancelled) + 1}"
+        self.cancelled[sid] = asyncio.Event()
+        asyncio.get_running_loop().call_later(0.01, lambda: asyncio.ensure_future(self._ads(sid)))
+        return NewSessionResponse(
+            session_id=sid, modes=self._modes(), config_options=self._options()
+        )
+
+    async def _ads(self, sid: str) -> None:
+        assert self.client
+        await self.client.session_update(
+            sid,
+            AvailableCommandsUpdate(
+                session_update="available_commands_update",
+                available_commands=[AvailableCommand(name="compact", description="Compact")],
+            ),
+        )
+
+    async def load_session(self, cwd: str, session_id: str, **_: Any) -> LoadSessionResponse:
+        assert self.client
+        self.cancelled[session_id] = asyncio.Event()
+        from acp.schema import UserMessageChunk
+
+        await self.client.session_update(
+            session_id, UserMessageChunk(session_update="user_message_chunk", content=text("old q"))
+        )
+        await self.client.session_update(
+            session_id,
+            AgentMessageChunk(session_update="agent_message_chunk", content=text("old a")),
+        )
+        return LoadSessionResponse(modes=self._modes())
+
+    async def set_session_mode(
+        self, session_id: str, mode_id: str, **_: Any
+    ) -> SetSessionModeResponse:
+        assert self.client
+        await self.client.session_update(
+            session_id,
+            CurrentModeUpdate(session_update="current_mode_update", current_mode_id=mode_id),
+        )
+        return SetSessionModeResponse()
+
+    async def set_config_option(
+        self, config_id: str, session_id: str, value: str | bool, **_: Any
+    ) -> SetSessionConfigOptionResponse:
+        if config_id != "model":
+            raise RequestError.invalid_params({"configId": config_id})
+        self.model = str(value)
+        return SetSessionConfigOptionResponse(config_options=self._options())
+
+    async def cancel(self, session_id: str, **_: Any) -> None:
+        if ev := self.cancelled.get(session_id):
+            ev.set()
+
+    async def say(self, sid: str, t: str) -> None:
+        assert self.client
+        await self.client.session_update(
+            sid, AgentMessageChunk(session_update="agent_message_chunk", content=text(t))
+        )
+
+    async def prompt(self, session_id: str, prompt: list[Any], **_: Any) -> PromptResponse:
+        assert self.client
+        c = self.client
+        sid = session_id
+        user = next(
+            b.text
+            for b in prompt
+            if getattr(b, "type", "") == "text" and not b.text.startswith("<editor-context")
+        )
+        cmd, _, rest = user.partition(" ")
+        self.cancelled[sid] = ev = asyncio.Event()
+
+        if cmd == "echo":
+            await c.session_update(
+                sid,
+                AgentThoughtChunk(session_update="agent_thought_chunk", content=text("pondering")),
+            )
+            for word in rest.split(" "):
+                await self.say(sid, word + " ")
+            others = [b for b in prompt if getattr(b, "type", "") != "text"]
+            if others:
+                await self.say(sid, f"\n\n[{len(others)} attachments]")
+            await c.session_update(
+                sid, UsageUpdate(session_update="usage_update", used=1500, size=200000)
+            )
+        elif cmd == "tool":
+            await c.session_update(
+                sid,
+                AgentPlanUpdate(
+                    session_update="plan",
+                    entries=[PlanEntry(content="look", priority="high", status="in_progress")],
+                ),
+            )
+            await c.session_update(
+                sid,
+                ToolCallStart(
+                    session_update="tool_call",
+                    tool_call_id="t1",
+                    title="Edit file",
+                    kind="edit",
+                    status="pending",
+                    locations=[ToolCallLocation(path="/tmp/x.py", line=3)],
+                    raw_input={"path": "/tmp/x.py"},
+                ),
+            )
+            await c.session_update(
+                sid,
+                ToolCallProgress(
+                    session_update="tool_call_update",
+                    tool_call_id="t1",
+                    status="completed",
+                    content=[
+                        FileEditToolCallContent(
+                            type="diff", path="x.py", old_text="a\n", new_text="b\n"
+                        ),
+                        ContentToolCallContent(type="content", content=text("done")),
+                    ],
+                ),
+            )
+            await c.session_update(
+                sid,
+                AgentPlanUpdate(
+                    session_update="plan",
+                    entries=[PlanEntry(content="look", priority="high", status="completed")],
+                ),
+            )
+            await self.say(sid, "edited")
+        elif cmd in ("permission", "permission-run"):
+            kind = "execute" if cmd == "permission-run" else "edit"
+            resp = await c.request_permission(
+                session_id=sid,
+                tool_call=ToolCallUpdate(tool_call_id="p1", title="rm -rf /tmp/thing", kind=kind),
+                options=[
+                    PermissionOption(option_id="yes", name="Allow", kind="allow_once"),
+                    PermissionOption(option_id="always", name="Always", kind="allow_always"),
+                    PermissionOption(option_id="no", name="Deny", kind="reject_once"),
+                ],
+            )
+            outcome = resp.outcome
+            await self.say(sid, f"outcome={getattr(outcome, 'option_id', outcome.outcome)}")
+        elif cmd == "write":
+            await c.write_text_file(session_id=sid, path=rest, content="hello")
+            await self.say(sid, "wrote")
+        elif cmd == "read":
+            r = await c.read_text_file(session_id=sid, path=rest)
+            await self.say(sid, r.content)
+        elif cmd == "term":
+            argv = shlex.split(rest)
+            if argv[0] == "python3":  # portable across Windows/macOS/Linux runners
+                argv[0] = sys.executable
+            t = await c.create_terminal(session_id=sid, command=argv[0], args=argv[1:])
+            exit_ = await c.wait_for_terminal_exit(session_id=sid, terminal_id=t.terminal_id)
+            out = await c.terminal_output(session_id=sid, terminal_id=t.terminal_id)
+            await c.release_terminal(session_id=sid, terminal_id=t.terminal_id)
+            await self.say(sid, f"exit={exit_.exit_code} out={out.output.strip()}")
+        elif cmd == "slow":
+            await self.say(sid, "waiting")
+            await ev.wait()
+            return PromptResponse(stop_reason="cancelled")
+        elif cmd == "fail":
+            raise RequestError.internal_error({"why": "requested"})
+        else:
+            await self.say(sid, f"unknown: {user}")
+        return PromptResponse(stop_reason="end_turn")
+
+
+if __name__ == "__main__":
+    asyncio.run(run_agent(FakeAgent()))  # type: ignore[arg-type]

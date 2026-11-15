@@ -1,0 +1,99 @@
+# honk 🪿
+
+A cross-platform terminal UI for [Goose](https://block.github.io/goose/) — or any agent that
+speaks the [Agent Client Protocol](https://agentclientprotocol.com) (ACP) — written in pure
+Python. No Node.js required.
+
+![screenshot](docs/screenshot.svg)
+
+- **Works anywhere a terminal does**: Windows, macOS, Linux, over SSH, in tmux, inside WSL.
+- **Notices VS Code (and Cursor/Windsurf)** when launched from an integrated terminal: shows and
+  attaches the active editor file, can open files in the editor window (`/open`, even over
+  Remote-SSH), and falls back to git context everywhere else. No editor extension needed.
+- **Full ACP client**: streaming markdown, thoughts, tool calls with diffs, plans, permission
+  prompts, session modes, config options (model selection), session load, and the client-side
+  `fs/*` and `terminal/*` methods.
+- **Inline mode** (`--inline`) keeps your shell scrollback, Claude-Code style.
+
+## Install
+
+```bash
+uv tool install git+<this repo>      # or, from a checkout:
+uv tool install .
+```
+
+You also need an ACP agent on `PATH`. For Goose that's the `goose` CLI (configure a provider
+once with `goose configure`); honk runs `goose acp` by default.
+
+## Use
+
+```bash
+honk                     # full-screen, in the current directory
+honk --inline            # render below the prompt, keep scrollback
+honk -C ~/src/project    # different workspace
+honk --agent "goose acp --with-builtin developer"
+honk doctor              # what did honk detect? (terminal, editor, agent path, context)
+honk init-config         # write a commented example config
+```
+
+| Key | Action |
+|---|---|
+| `Enter` | send |
+| `Ctrl+J` / `Alt+Enter` | newline |
+| `↑` / `↓` (on first/last line) | prompt history |
+| `Esc` | cancel the running turn |
+| `Ctrl+C` | cancel turn; twice to quit |
+| `Ctrl+L` | clear transcript |
+| `Ctrl+T` | show/hide thoughts |
+| `1`…`n`, `Esc` | answer a permission prompt |
+
+Type `@path` (or `@"path with spaces"`) to attach files or directories. Slash commands:
+`/help /new /clear /mode /model /config /context /open /load /yolo /log /quit`. Commands the agent
+advertises (e.g. Goose's own) show up in `/help` and are passed through.
+
+## Configuration
+
+`honk init-config` writes `config.toml` to your platform config dir
+(`~/.config/honk/` on Linux, `~/Library/Application Support/honk/` on macOS,
+`%APPDATA%\honk\` on Windows). Override the location with `HONK_CONFIG` or `--config`.
+See [`honk/config.py`](src/honk/config.py) for every option; highlights:
+
+```toml
+[agent]
+command = ["goose", "acp"]
+env = { GOOSE_PROVIDER = "openai" }
+
+[permissions]
+auto_approve = ["read", "search", "think", "fetch"]   # tool kinds that never prompt
+
+[ide]
+mode = "auto"              # auto | vscode | off
+attach_active_editor = true
+# storage_dir = "..."      # VS Code workspaceStorage override (Insiders, portable installs)
+```
+
+## How the VS Code integration works (and its limits)
+
+No extension is involved, so honk only uses what VS Code already exposes:
+
+| Signal | Source | Works over Remote-SSH? |
+|---|---|---|
+| "I'm in a VS Code terminal" | `TERM_PROGRAM=vscode`, `VSCODE_IPC_HOOK_CLI`, … | yes |
+| Open files / active file | `workspaceStorage/<hash>/state.vscdb` (SQLite, read-only) | **no** — state lives on the client |
+| Open a file in the editor | the `code` CLI VS Code puts on `PATH` | yes |
+| Modified files | `git status` | yes |
+
+VS Code writes its editor state lazily (on idle/blur/close), so the "active file" can lag by
+seconds. `/context` shows exactly what was detected and when it was last written.
+
+## Development
+
+```bash
+uv sync
+uv run pytest                   # includes end-to-end tests against tests/fake_agent.py
+uv run ruff format && uv run ruff check && uv run pyright
+uv run honk --agent "python tests/fake_agent.py"   # try the UI without goose
+```
+
+Where things are and what's next: [`docs/ROADMAP.md`](docs/ROADMAP.md) and
+[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).

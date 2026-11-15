@@ -1,0 +1,200 @@
+"""Lifecycle of one agent subprocess and its ACP session."""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import shutil
+from contextlib import AsyncExitStack
+from datetime import datetime
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, cast
+
+from acp import PROTOCOL_VERSION, RequestError, spawn_agent_process
+from acp.schema import (
+    ClientCapabilities,
+    FileSystemCapabilities,
+    Implementation,
+    InitializeResponse,
+    PromptCapabilities,
+    PromptResponse,
+    SessionConfigOptionBoolean,
+    SessionConfigOptionSelect,
+    SessionModeState,
+)
+
+from honk import __version__
+from honk.agent.client import HonkClient
+from honk.config import log_dir
+
+if TYPE_CHECKING:
+    from acp.client.connection import ClientSideConnection
+    from acp.interfaces import Client
+
+    from honk.agent.client import ClientEvents
+    from honk.agent.prompt import PromptBlock
+    from honk.config import Config
+
+type ConfigOption = SessionConfigOptionSelect | SessionConfigOptionBoolean
+
+
+class AgentStartError(RuntimeError):
+    """The agent process could not be started or did not complete the handshake."""
+
+
+def resolve_command(command: list[str]) -> list[str]:
+    exe, *rest = command
+    resolved = shutil.which(exe)
+    if resolved is None:
+        raise AgentStartError(
+            f"agent executable {exe!r} not found on PATH. "
+            "Install goose (https://block.github.io/goose/) or set [agent].command in the config."
+        )
+    return [resolved, *rest]
+
+
+def _tail(path: Path, lines: int = 15) -> str:
+    try:
+        return "\n".join(path.read_text(encoding="utf-8", errors="replace").splitlines()[-lines:])
+    except OSError:
+        return ""
+
+
+class AgentSession:
+    def __init__(self, config: Config, cwd: Path, events: ClientEvents) -> None:
+        self.config = config
+        self.cwd = cwd.resolve()
+        self.client = HonkClient(config, self.cwd, events)
+        self._stack = AsyncExitStack()
+        self._conn: ClientSideConnection | None = None
+        self.process: asyncio.subprocess.Process | None = None
+        self.init: InitializeResponse | None = None
+        self.session_id: str | None = None
+        self.modes: SessionModeState | None = None
+        self.config_options: list[ConfigOption] = []
+        self.stderr_log = log_dir() / f"agent-{datetime.now():%Y%m%d-%H%M%S}-{os.getpid()}.log"
+
+    # ------------------------------------------------------------ properties
+    @property
+    def conn(self) -> ClientSideConnection:
+        if self._conn is None:
+            raise RuntimeError("agent not started")
+        return self._conn
+
+    @property
+    def agent_name(self) -> str:
+        info = self.init.agent_info if self.init else None
+        if info is None:
+            return Path(self.config.agent.command[0]).stem
+        return f"{info.title or info.name} {info.version}".strip()
+
+    @property
+    def prompt_capabilities(self) -> PromptCapabilities:
+        caps = self.init.agent_capabilities if self.init else None
+        return (caps.prompt_capabilities if caps else None) or PromptCapabilities()
+
+    @property
+    def can_load_session(self) -> bool:
+        caps = self.init.agent_capabilities if self.init else None
+        return bool(caps and caps.load_session)
+
+    # ------------------------------------------------------------ lifecycle
+    async def start(self) -> InitializeResponse:
+        argv = resolve_command(self.config.agent.command)
+        self.stderr_log.parent.mkdir(parents=True, exist_ok=True)
+        stderr = self._stack.enter_context(self.stderr_log.open("ab"))
+        env = {**os.environ, **self.config.agent.env}
+        try:
+            conn, proc = await self._stack.enter_async_context(
+                spawn_agent_process(
+                    cast("Client", self.client),
+                    argv[0],
+                    *argv[1:],
+                    env=env,
+                    cwd=self.cwd,
+                    transport_kwargs={"stderr": stderr.fileno()},
+                )
+            )
+        except OSError as exc:
+            await self._stack.aclose()
+            raise AgentStartError(f"failed to launch {argv[0]}: {exc}") from exc
+        self._conn, self.process = conn, proc
+        try:
+            self.init = await asyncio.wait_for(
+                conn.initialize(
+                    protocol_version=PROTOCOL_VERSION,
+                    client_capabilities=ClientCapabilities(
+                        fs=FileSystemCapabilities(read_text_file=True, write_text_file=True),
+                        terminal=True,
+                    ),
+                    client_info=Implementation(name="honk", title="honk", version=__version__),
+                ),
+                timeout=self.config.agent.startup_timeout,
+            )
+        except (TimeoutError, RequestError, ConnectionError, EOFError) as exc:
+            detail = _tail(self.stderr_log)
+            await self.close()
+            msg = f"agent did not complete ACP initialize: {exc!r}"
+            raise AgentStartError(f"{msg}\n{detail}" if detail else msg) from exc
+        return self.init
+
+    async def new_session(self) -> str:
+        resp = await self.conn.new_session(cwd=str(self.cwd), mcp_servers=[])
+        self.session_id = resp.session_id
+        self.modes = resp.modes
+        self.config_options = list(resp.config_options or [])
+        return resp.session_id
+
+    async def load_session(self, session_id: str) -> None:
+        if not self.can_load_session:
+            raise RuntimeError("agent does not support session/load")
+        resp = await self.conn.load_session(
+            cwd=str(self.cwd), session_id=session_id, mcp_servers=[]
+        )
+        await self.client.drain_updates()  # history replay arrives as session/update
+        self.session_id = session_id
+        if resp is not None:  # pyright: ignore[reportUnnecessaryComparison]
+            self.modes = resp.modes
+            self.config_options = list(resp.config_options or [])
+
+    async def prompt(self, blocks: list[PromptBlock]) -> PromptResponse:
+        if self.session_id is None:
+            await self.new_session()
+        assert self.session_id is not None  # noqa: S101
+        resp = await self.conn.prompt(session_id=self.session_id, prompt=cast("list[Any]", blocks))
+        # Updates sent before the response may still be queued; apply them first.
+        await self.client.drain_updates()
+        return resp
+
+    async def cancel(self) -> None:
+        if self.session_id is not None and self._conn is not None:
+            await self._conn.cancel(session_id=self.session_id)
+
+    async def set_mode(self, mode_id: str) -> None:
+        if self.session_id is None or self.modes is None:
+            raise RuntimeError("agent does not expose session modes")
+        if mode_id not in {m.id for m in self.modes.available_modes}:
+            raise ValueError(f"unknown mode {mode_id!r}")
+        await self.conn.set_session_mode(session_id=self.session_id, mode_id=mode_id)
+        self.modes = self.modes.model_copy(update={"current_mode_id": mode_id})
+
+    async def set_config_option(self, config_id: str, value: str | bool) -> None:
+        if self.session_id is None:
+            raise RuntimeError("no session")
+        resp = await self.conn.set_config_option(
+            config_id=config_id, session_id=self.session_id, value=value
+        )
+        if resp is not None:  # pyright: ignore[reportUnnecessaryComparison]
+            self.config_options = list(resp.config_options)
+
+    def apply_config_options(self, options: list[Any]) -> None:
+        self.config_options = list(options)
+
+    def apply_mode(self, mode_id: str) -> None:
+        if self.modes is not None:
+            self.modes = self.modes.model_copy(update={"current_mode_id": mode_id})
+
+    async def close(self) -> None:
+        await self.client.close()
+        await self._stack.aclose()
+        self._conn = None

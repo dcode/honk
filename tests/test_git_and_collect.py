@@ -1,0 +1,106 @@
+from __future__ import annotations
+
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from honk.config import IdeConfig
+from honk.environment import Host, TerminalEnv
+from honk.ide import collect_context, open_in_editor
+from honk.ide.git import modified_files, parse_porcelain_z, repo_root
+
+needs_git = pytest.mark.skipif(shutil.which("git") is None, reason="git not installed")
+
+
+def test_parse_porcelain_z() -> None:
+    root = Path("/r")
+    out = " M a.py\0?? new.txt\0R  dst.py\0src.py\0 D gone.py\0x\0"
+    assert parse_porcelain_z(out, root) == [root / "a.py", root / "new.txt", root / "dst.py"]
+
+
+@pytest.fixture
+def repo(tmp_path: Path) -> Path:
+    r = tmp_path / "repo"
+    r.mkdir()
+
+    def git(*a: str) -> None:
+        subprocess.run(["git", *a], cwd=r, check=True, capture_output=True)
+
+    git("init", "-q")
+    git("config", "user.email", "t@example.com")
+    git("config", "user.name", "t")
+    (r / "a.py").write_text("1\n")
+    git("add", ".")
+    git("commit", "-qm", "init")
+    (r / "a.py").write_text("2\n")
+    (r / "b.py").write_text("new\n")
+    return r.resolve()
+
+
+@needs_git
+async def test_modified_files(repo: Path) -> None:
+    assert await repo_root(repo) == repo
+    assert set(await modified_files(repo)) == {repo / "a.py", repo / "b.py"}
+
+
+async def test_not_a_repo(tmp_path: Path) -> None:
+    assert await repo_root(tmp_path) is None
+    assert await modified_files(tmp_path) == []
+
+
+async def test_no_git_binary(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setattr("shutil.which", lambda _n="": None)
+    assert await modified_files(tmp_path) == []
+
+
+@needs_git
+async def test_collect_git_only(repo: Path) -> None:
+    term = TerminalEnv(host=Host.UNKNOWN, os_name="Linux")
+    snap = await collect_context(repo, IdeConfig(), term)
+    assert snap.source == "git"
+    assert len(snap.modified) == 2
+
+
+async def test_collect_none(tmp_path: Path) -> None:
+    term = TerminalEnv(host=Host.UNKNOWN, os_name="Linux")
+    snap = await collect_context(tmp_path, IdeConfig(), term)
+    assert snap.source == "none"
+    assert snap.is_empty()
+
+
+async def test_collect_vscode_error_is_contained(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def boom(*_a: object) -> None:
+        raise RuntimeError("kaboom")
+
+    monkeypatch.setattr("honk.ide.vscode.snapshot", boom)
+    term = TerminalEnv(host=Host.VSCODE, os_name="Linux")
+    snap = await collect_context(tmp_path, IdeConfig(), term)
+    assert snap.source == "vscode"
+    assert "kaboom" in (snap.detail or "")
+
+
+async def test_collect_vscode_no_storage(tmp_path: Path) -> None:
+    term = TerminalEnv(host=Host.UNKNOWN, os_name="Linux")
+    cfg = IdeConfig(mode="vscode", storage_dir=tmp_path / "none")
+    snap = await collect_context(tmp_path, cfg, term)
+    assert snap.source == "none"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="uses a POSIX shell script")
+async def test_open_in_editor(tmp_path: Path) -> None:
+    term = TerminalEnv(host=Host.VSCODE, os_name="Linux")
+    assert not await open_in_editor(term, tmp_path / "x")
+    log = tmp_path / "log"
+    script = tmp_path / "fake-code"
+    script.write_text(f'#!/bin/sh\necho "$@" > {log}\n')
+    script.chmod(0o755)
+    term = TerminalEnv(host=Host.VSCODE, os_name="Linux", editor_cli=str(script))
+    assert await open_in_editor(term, tmp_path / "f.py", 12)
+    assert log.read_text().strip() == f"-r -g {tmp_path / 'f.py'}:12"
+    bad = TerminalEnv(host=Host.VSCODE, os_name="Linux", editor_cli=str(tmp_path / "missing"))
+    assert not await open_in_editor(bad, tmp_path / "f.py")

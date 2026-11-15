@@ -1,0 +1,342 @@
+"""Our implementation of the ACP ``Client`` role.
+
+The agent calls these methods over JSON-RPC. UI concerns are delegated to a
+:class:`ClientEvents` sink so this module stays testable without Textual.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import logging
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Protocol
+
+from acp import RequestError
+from acp.schema import (
+    AgentMessageChunk,
+    AgentPlanContentUpdate,
+    AgentPlanRemovedUpdate,
+    AgentPlanUpdate,
+    AgentThoughtChunk,
+    AllowedOutcome,
+    AvailableCommandsUpdate,
+    ConfigOptionUpdate,
+    CreateTerminalResponse,
+    CurrentModeUpdate,
+    DeniedOutcome,
+    EnvVariable,
+    KillTerminalResponse,
+    PermissionOption,
+    ReadTextFileResponse,
+    ReleaseTerminalResponse,
+    RequestPermissionResponse,
+    SessionInfoUpdate,
+    SessionUpdateCompactionSummaryChunk,
+    SessionUpdateCompactionUpdate,
+    SessionUpdateNotice,
+    TerminalExitStatus,
+    TerminalOutputResponse,
+    ToolCallProgress,
+    ToolCallStart,
+    ToolCallUpdate,
+    UsageUpdate,
+    UserMessageChunk,
+    WaitForTerminalExitResponse,
+    WriteTextFileResponse,
+)
+
+from honk.agent.terminals import TerminalError, TerminalManager
+
+if TYPE_CHECKING:
+    from acp import Agent
+
+    from honk.config import Config
+
+log = logging.getLogger(__name__)
+
+type SessionUpdate = (
+    UserMessageChunk
+    | AgentMessageChunk
+    | AgentThoughtChunk
+    | ToolCallStart
+    | ToolCallProgress
+    | AgentPlanUpdate
+    | AgentPlanContentUpdate
+    | AgentPlanRemovedUpdate
+    | AvailableCommandsUpdate
+    | CurrentModeUpdate
+    | ConfigOptionUpdate
+    | SessionInfoUpdate
+    | UsageUpdate
+    | SessionUpdateNotice
+    | SessionUpdateCompactionUpdate
+    | SessionUpdateCompactionSummaryChunk
+)
+
+
+@dataclass(frozen=True, slots=True)
+class PermissionDecision:
+    option_id: str | None
+    """Selected option, or ``None`` for cancelled."""
+
+
+class ClientEvents(Protocol):
+    """What the UI has to provide."""
+
+    async def on_session_update(self, session_id: str, update: SessionUpdate) -> None: ...
+
+    async def ask_permission(
+        self, tool_call: ToolCallUpdate, options: list[PermissionOption]
+    ) -> PermissionDecision: ...
+
+    def on_file_written(self, path: Path) -> None: ...
+
+    def on_terminal_started(self, terminal_id: str, display: str) -> None: ...
+
+
+@dataclass(slots=True)
+class PermissionPolicy:
+    auto_kinds: frozenset[str]
+    yolo: bool = False
+    always_allowed: set[str] = field(default_factory=set[str])
+    """Tool identities the user picked "allow always" for, this session."""
+
+    @staticmethod
+    def key(tool_call: ToolCallUpdate) -> str:
+        return f"{tool_call.kind or 'other'}:{tool_call.name or tool_call.title or ''}"
+
+    def auto_option(self, tool_call: ToolCallUpdate, options: list[PermissionOption]) -> str | None:
+        allow = [o for o in options if o.kind in ("allow_once", "allow_always")]
+        if not allow:
+            return None
+        if (
+            self.yolo
+            or (tool_call.kind or "other") in self.auto_kinds
+            or self.key(tool_call) in self.always_allowed
+        ):
+            # Prefer allow_once so the agent does not persist a rule on our behalf.
+            return min(allow, key=lambda o: o.kind != "allow_once").option_id
+        return None
+
+    def remember(self, tool_call: ToolCallUpdate, option: PermissionOption | None) -> None:
+        if option is not None and option.kind == "allow_always":
+            self.always_allowed.add(self.key(tool_call))
+
+
+class HonkClient:
+    """ACP client handlers. Methods are dispatched by name by the SDK."""
+
+    def __init__(self, config: Config, workspace: Path, events: ClientEvents) -> None:
+        self.config = config
+        self.workspace = workspace.resolve()
+        self.events = events
+        self.terminals = TerminalManager()
+        self.policy = PermissionPolicy(
+            auto_kinds=frozenset(config.permissions.auto_approve),
+            yolo=config.permissions.yolo,
+        )
+        self.agent: Agent | None = None
+        self._updates: asyncio.Queue[tuple[str, SessionUpdate]] = asyncio.Queue()
+        self._pump_task: asyncio.Task[None] | None = None
+        self._received = 0
+
+    def on_connect(self, conn: Agent) -> None:
+        self.agent = conn
+
+    # ----------------------------------------------------------- session/*
+    async def session_update(self, session_id: str, update: SessionUpdate, **_: Any) -> None:
+        # The SDK runs each notification in its own task, so handlers that await
+        # (e.g. streaming markdown) would interleave and reorder chunks. Enqueue
+        # synchronously -- before any await -- and apply in order from one consumer.
+        self._updates.put_nowait((session_id, update))
+        self._received += 1
+        if self._pump_task is None or self._pump_task.done():
+            self._pump_task = asyncio.create_task(self._pump_updates())
+
+    async def _pump_updates(self) -> None:
+        while True:
+            session_id, update = await self._updates.get()
+            try:
+                await self.events.on_session_update(session_id, update)
+            except Exception:
+                log.exception("session/update handler failed for %s", update.session_update)
+            finally:
+                self._updates.task_done()
+
+    async def drain_updates(self, settle: float = 0.05) -> None:
+        """Wait until queued updates are applied and the stream has gone quiet.
+
+        Agents (including the Python SDK's agent side) may put a response on the
+        wire before notifications they queued earlier, so an empty queue alone
+        does not mean the turn's updates have all arrived.
+        """
+        while True:
+            await self._updates.join()
+            seen = self._received
+            await asyncio.sleep(settle)
+            if self._received == seen and self._updates.empty():
+                return
+
+    async def close(self) -> None:
+        await self.terminals.close()
+        if self._pump_task is not None:
+            self._pump_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._pump_task
+
+    async def request_permission(
+        self,
+        session_id: str,
+        tool_call: ToolCallUpdate,
+        options: list[PermissionOption],
+        **_: Any,
+    ) -> RequestPermissionResponse:
+        if (auto := self.policy.auto_option(tool_call, options)) is not None:
+            return RequestPermissionResponse(
+                outcome=AllowedOutcome(outcome="selected", option_id=auto)
+            )
+        decision = await self.events.ask_permission(tool_call, options)
+        if decision.option_id is None:
+            return RequestPermissionResponse(outcome=DeniedOutcome(outcome="cancelled"))
+        chosen = next((o for o in options if o.option_id == decision.option_id), None)
+        self.policy.remember(tool_call, chosen)
+        return RequestPermissionResponse(
+            outcome=AllowedOutcome(outcome="selected", option_id=decision.option_id)
+        )
+
+    # --------------------------------------------------------------- fs/*
+    def _check_path(self, raw: str) -> Path:
+        path = Path(raw)
+        if not path.is_absolute():
+            raise RequestError.invalid_params({"path": "must be absolute"})
+        resolved = path.resolve()
+        if not self.config.fs.allow_outside_workspace and not resolved.is_relative_to(
+            self.workspace
+        ):
+            raise RequestError.invalid_params(
+                {"path": f"{raw} is outside the workspace {self.workspace}"}
+            )
+        return resolved
+
+    async def read_text_file(
+        self,
+        session_id: str,
+        path: str,
+        line: int | None = None,
+        limit: int | None = None,
+        **_: Any,
+    ) -> ReadTextFileResponse:
+        resolved = self._check_path(path)
+        try:
+            text = resolved.read_text(encoding="utf-8", errors="replace")
+        except FileNotFoundError:
+            raise RequestError.resource_not_found(path) from None
+        except OSError as exc:
+            raise RequestError.internal_error({"path": path, "error": str(exc)}) from exc
+        if line is not None or limit is not None:
+            lines = text.splitlines(keepends=True)
+            start = max((line or 1) - 1, 0)
+            end = start + limit if limit is not None else None
+            text = "".join(lines[start:end])
+        return ReadTextFileResponse(content=text)
+
+    async def write_text_file(
+        self,
+        session_id: str,
+        path: str,
+        content: str,
+        **_: Any,
+    ) -> WriteTextFileResponse:
+        resolved = self._check_path(path)
+        try:
+            resolved.parent.mkdir(parents=True, exist_ok=True)
+            resolved.write_text(content, encoding="utf-8")
+        except OSError as exc:
+            raise RequestError.internal_error({"path": path, "error": str(exc)}) from exc
+        self.events.on_file_written(resolved)
+        return WriteTextFileResponse()
+
+    # --------------------------------------------------------- terminal/*
+    async def create_terminal(
+        self,
+        session_id: str,
+        command: str,
+        args: list[str] | None = None,
+        env: list[EnvVariable] | None = None,
+        cwd: str | None = None,
+        output_byte_limit: int | None = None,
+        **_: Any,
+    ) -> CreateTerminalResponse:
+        workdir = self._check_path(cwd) if cwd else self.workspace
+        try:
+            term = await self.terminals.create(
+                command,
+                args,
+                cwd=workdir,
+                env={e.name: e.value for e in env or []},
+                output_byte_limit=output_byte_limit,
+            )
+        except OSError as exc:
+            raise RequestError.internal_error({"command": command, "error": str(exc)}) from exc
+        self.events.on_terminal_started(term.id, term.display)
+        return CreateTerminalResponse(terminal_id=term.id)
+
+    def _term(self, terminal_id: str) -> None:
+        if terminal_id not in self.terminals:
+            raise RequestError.invalid_params({"terminalId": f"unknown terminal {terminal_id}"})
+
+    async def terminal_output(
+        self,
+        session_id: str,
+        terminal_id: str,
+        **_: Any,
+    ) -> TerminalOutputResponse:
+        self._term(terminal_id)
+        term = self.terminals.get(terminal_id)
+        status = None
+        if term.exit_code is not None and (term.reader is None or term.reader.done()):
+            status = TerminalExitStatus(exit_code=term.exit_code)
+        return TerminalOutputResponse(
+            output=term.text(), truncated=term.truncated, exit_status=status
+        )
+
+    async def wait_for_terminal_exit(
+        self,
+        session_id: str,
+        terminal_id: str,
+        **_: Any,
+    ) -> WaitForTerminalExitResponse:
+        self._term(terminal_id)
+        term = await self.terminals.wait(terminal_id)
+        return WaitForTerminalExitResponse(exit_code=term.exit_code)
+
+    async def kill_terminal(
+        self,
+        session_id: str,
+        terminal_id: str,
+        **_: Any,
+    ) -> KillTerminalResponse:
+        self._term(terminal_id)
+        await self.terminals.kill(terminal_id)
+        return KillTerminalResponse()
+
+    async def release_terminal(
+        self,
+        session_id: str,
+        terminal_id: str,
+        **_: Any,
+    ) -> ReleaseTerminalResponse:
+        try:
+            await self.terminals.release(terminal_id)
+        except TerminalError:
+            raise RequestError.invalid_params({"terminalId": terminal_id}) from None
+        return ReleaseTerminalResponse()
+
+    # ------------------------------------------------------------ ext
+    async def ext_method(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
+        raise RequestError.method_not_found(method)
+
+    async def ext_notification(self, method: str, params: dict[str, Any]) -> None:
+        pass

@@ -1,0 +1,138 @@
+"""Turn user input plus workspace context into ACP prompt content blocks."""
+
+from __future__ import annotations
+
+import mimetypes
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from acp.schema import (
+    EmbeddedResourceContentBlock,
+    PromptCapabilities,
+    ResourceContentBlock,
+    TextContentBlock,
+    TextResourceContents,
+)
+
+if TYPE_CHECKING:
+    from honk.ide.base import EditorSnapshot
+
+type PromptBlock = TextContentBlock | ResourceContentBlock | EmbeddedResourceContentBlock
+
+EMBED_MAX_BYTES = 256 * 1024
+MAX_CONTEXT_FILES = 10
+
+# @path, @./path, @"path with spaces". Must start a word so emails don't match.
+_MENTION = re.compile(r"""(?<![\w@])@(?:"(?P<quoted>[^"]+)"|(?P<bare>[^\s"'`,;()]+))""")
+
+
+@dataclass(frozen=True, slots=True)
+class Mention:
+    raw: str
+    path: Path
+
+
+@dataclass(slots=True)
+class PromptParts:
+    text: str
+    mentions: list[Mention] = field(default_factory=list[Mention])
+    unresolved: list[str] = field(default_factory=list[str])
+
+
+def parse_mentions(text: str, cwd: Path) -> PromptParts:
+    parts = PromptParts(text=text)
+    seen: set[Path] = set()
+    for m in _MENTION.finditer(text):
+        raw = m.group("quoted") or m.group("bare") or ""
+        raw = raw.rstrip(".:!?")  # trailing sentence punctuation
+        candidate = Path(raw).expanduser()
+        path = candidate if candidate.is_absolute() else cwd / candidate
+        if path.exists():
+            path = path.resolve()
+            if path not in seen:
+                seen.add(path)
+                parts.mentions.append(Mention(raw=raw, path=path))
+        else:
+            parts.unresolved.append(raw)
+    return parts
+
+
+def _display(path: Path, cwd: Path) -> str:
+    try:
+        return str(path.relative_to(cwd))
+    except ValueError:
+        return str(path)
+
+
+def resource_for(
+    path: Path, caps: PromptCapabilities, *, description: str | None = None
+) -> PromptBlock:
+    uri = path.as_uri()
+    mime, _ = mimetypes.guess_type(path.name)
+    is_file = path.is_file()
+    size = path.stat().st_size if is_file else None
+    if caps.embedded_context and is_file and size is not None and size <= EMBED_MAX_BYTES:
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (UnicodeDecodeError, OSError):
+            pass
+        else:
+            return EmbeddedResourceContentBlock(
+                type="resource",
+                resource=TextResourceContents(uri=uri, text=text, mime_type=mime or "text/plain"),
+            )
+    return ResourceContentBlock(
+        type="resource_link",
+        uri=uri,
+        name=path.name,
+        mime_type=mime if is_file else None,
+        size=size,
+        description=description,
+    )
+
+
+def editor_context_text(snap: EditorSnapshot, cwd: Path) -> str | None:
+    lines: list[str] = []
+    if (active := snap.active) is not None:
+        lines.append(f"Active file in the user's editor: {_display(active, cwd)}")
+    others = [p for p in snap.open_paths if p != active][:MAX_CONTEXT_FILES]
+    if others:
+        lines.append("Other open editor tabs: " + ", ".join(_display(p, cwd) for p in others))
+    if snap.modified:
+        mod = snap.modified[:MAX_CONTEXT_FILES]
+        lines.append("Files with uncommitted changes: " + ", ".join(_display(p, cwd) for p in mod))
+    if not lines:
+        return None
+    body = "\n".join(lines)
+    return f"<editor-context source={snap.source!r}>\n{body}\n</editor-context>"
+
+
+def build_prompt(
+    text: str,
+    cwd: Path,
+    caps: PromptCapabilities,
+    *,
+    snapshot: EditorSnapshot | None = None,
+    attach_active: bool = True,
+) -> tuple[list[PromptBlock], PromptParts]:
+    parts = parse_mentions(text, cwd)
+    blocks: list[PromptBlock] = []
+    if snapshot is not None and (ctx := editor_context_text(snapshot, cwd)):
+        blocks.append(TextContentBlock(type="text", text=ctx))
+    blocks.append(TextContentBlock(type="text", text=text))
+
+    mentioned = {m.path for m in parts.mentions}
+    blocks.extend(resource_for(m.path, caps) for m in parts.mentions)
+    if (
+        attach_active
+        and snapshot is not None
+        and (active := snapshot.active) is not None
+        and active not in mentioned
+        and active.is_file()
+    ):
+        # Always a link (never embedded): the agent can read it if it cares.
+        no_embed = PromptCapabilities(embedded_context=False)
+        blocks.append(resource_for(active, no_embed, description="active editor file"))
+    return blocks, parts

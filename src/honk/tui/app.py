@@ -1,0 +1,413 @@
+"""The Textual application."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import time
+from pathlib import Path
+from typing import TYPE_CHECKING, ClassVar
+
+from rich.text import Text
+from textual import on, work
+from textual.app import App, ComposeResult
+from textual.binding import Binding, BindingType
+from textual.containers import VerticalScroll
+from textual.widgets import Footer, Static
+
+from honk.agent.client import PermissionDecision
+from honk.agent.prompt import build_prompt
+from honk.agent.session import AgentSession, AgentStartError
+from honk.ide import EditorSnapshot, collect_context, open_in_editor
+from honk.tui.commands import CommandRouter
+from honk.tui.screens import PermissionScreen
+from honk.tui.widgets import (
+    AgentMessage,
+    PlanWidget,
+    PromptInput,
+    SystemNotice,
+    ThoughtBlock,
+    ToolCallWidget,
+    UserMessage,
+)
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from acp.schema import AvailableCommand, PermissionOption, ToolCallUpdate
+    from textual.widget import Widget
+
+    from honk.agent.client import ClientEvents, SessionUpdate
+    from honk.config import Config
+    from honk.environment import TerminalEnv
+
+    type SessionFactory = Callable[[Config, Path, ClientEvents], AgentSession]
+
+SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+CONTEXT_REFRESH_SECONDS = 5.0
+
+
+def short_path(path: Path) -> str:
+    try:
+        return "~/" + str(path.relative_to(Path.home()))
+    except ValueError:
+        return str(path)
+
+
+def fmt_tokens(n: int) -> str:
+    return f"{n / 1000:.0f}k" if n >= 1000 else str(n)
+
+
+class HonkApp(App[None]):
+    CSS_PATH = "app.tcss"
+    TITLE = "honk"
+    BINDINGS: ClassVar[list[BindingType]] = [
+        Binding("escape", "interrupt", "Cancel turn", show=True),
+        Binding("ctrl+c", "ctrl_c", "Cancel/Quit", show=False, priority=True),
+        Binding("ctrl+l", "clear_transcript", "Clear", show=True),
+        Binding("ctrl+t", "toggle_thoughts", "Thoughts", show=True),
+    ]
+
+    def __init__(
+        self,
+        config: Config,
+        cwd: Path,
+        term: TerminalEnv,
+        *,
+        session_factory: SessionFactory | None = None,
+    ) -> None:
+        super().__init__()
+        self.config = config
+        self.cwd = cwd.resolve()
+        self.term = term
+        factory = session_factory or AgentSession
+        self.session = factory(config, self.cwd, self)
+        self.commands = CommandRouter(self)
+        self.available_commands: list[AvailableCommand] = []
+        self.snapshot: EditorSnapshot | None = None
+        self.busy = False
+        self.ready = False
+        self.usage: tuple[int, int] | None = None
+        self.session_title: str | None = None
+        self.show_thoughts = config.ui.show_thoughts
+        self._message: AgentMessage | None = None
+        self._thought: ThoughtBlock | None = None
+        self._plan: PlanWidget | None = None
+        self._tools: dict[str, ToolCallWidget] = {}
+        self._spin_idx = 0
+        self._last_ctrl_c = 0.0
+        self._shut_down = False
+        if config.ui.theme:
+            self.theme = config.ui.theme
+
+    # ================================================================ layout
+    def compose(self) -> ComposeResult:
+        yield Static(id="status-bar")
+        yield VerticalScroll(id="transcript")
+        yield Static(id="spinner")
+        yield Static(id="context-bar")
+        yield PromptInput(id="prompt")
+        yield Footer()
+
+    @property
+    def transcript(self) -> VerticalScroll:
+        return self.query_one("#transcript", VerticalScroll)
+
+    async def on_mount(self) -> None:
+        self.query_one("#spinner", Static).display = False
+        self.query_one(PromptInput).focus()
+        self.refresh_status()
+        self.set_interval(0.1, self._tick_spinner)
+        self.boot()
+        if self.config.ide.mode != "off":
+            self.set_interval(CONTEXT_REFRESH_SECONDS, self.refresh_context)
+            self.refresh_context()
+
+    async def mount_entry(self, widget: Widget) -> None:
+        scroll = self.transcript
+        at_bottom = scroll.max_scroll_y - scroll.scroll_y <= 2
+        await scroll.mount(widget)
+        if at_bottom:
+            scroll.scroll_end(animate=False)
+
+    async def notice(self, text: str | Text, severity: str = "info") -> None:
+        await self.mount_entry(SystemNotice(text, severity=severity))
+
+    # ================================================================ status
+    def refresh_status(self) -> None:
+        parts: list[str] = ["🪿 " + (self.session.agent_name if self.ready else "starting…")]
+        if self.session.modes is not None:
+            parts.append(f"mode: {self.session.modes.current_mode_id}")
+        parts.extend(
+            f"model: {opt.current_value}"
+            for opt in self.session.config_options
+            if getattr(opt, "category", None) == "model"
+        )
+        parts.append(short_path(self.cwd))
+        if badges := self.term.badges():
+            parts.append("[" + ", ".join(badges) + "]")
+        if self.config.permissions.yolo or self.session.client.policy.yolo:
+            parts.append("⚠ yolo")
+        if self.usage:
+            used, size = self.usage
+            parts.append(f"ctx {fmt_tokens(used)}/{fmt_tokens(size)}")
+        if self.session_title:
+            parts.append(self.session_title)
+        self.query_one("#status-bar", Static).update(" · ".join(parts))
+
+    def _render_context_bar(self) -> None:
+        if not (found := self.query("#context-bar")):
+            return
+        bar = found.first(Static)
+        snap = self.snapshot
+        if snap is None or snap.is_empty():
+            bar.update(Text("@file to attach · /help for commands", style="dim"))
+            return
+        text = Text()
+        if (active := snap.active) is not None:
+            try:
+                rel = active.relative_to(self.cwd)
+            except ValueError:
+                rel = active
+            attach = "📎 " if self.config.ide.attach_active_editor else ""
+            text.append(f"{attach}{rel}", style="bold")
+            if len(snap.editors) > 1:
+                text.append(f"  +{len(snap.editors) - 1} open", style="dim")
+        if snap.modified:
+            text.append(f"  ✎ {len(snap.modified)} modified", style="dim")
+        text.append(f"  ({snap.source})", style="dim")
+        bar.update(text)
+
+    @work(exclusive=True, group="context")
+    async def refresh_context(self) -> None:
+        self.snapshot = await collect_context(self.cwd, self.config.ide, self.term)
+        self._render_context_bar()
+
+    def _tick_spinner(self) -> None:
+        if self._shut_down or not (found := self.query("#spinner")):
+            return  # timer can fire during teardown
+        spinner = found.first(Static)
+        spinner.display = self.busy
+        if self.busy:
+            self._spin_idx = (self._spin_idx + 1) % len(SPINNER)
+            spinner.update(f"{SPINNER[self._spin_idx]} working…  (esc to cancel)")
+
+    # ================================================================ boot
+    @work(exclusive=True, group="agent")
+    async def boot(self) -> None:
+        try:
+            await self.session.start()
+            await self.session.new_session()
+        except (AgentStartError, OSError) as exc:
+            await self.notice(f"Could not start agent: {exc}", "error")
+            await self.notice(f"agent stderr log: {self.session.stderr_log}", "info")
+            return
+        except Exception as exc:
+            await self.notice(f"Agent handshake failed: {exc!r}", "error")
+            return
+        await self.notice(
+            Text.assemble(
+                ("Connected to ", "dim"),
+                (self.session.agent_name, "bold"),
+                (f" in {short_path(self.cwd)}. ", "dim"),
+                ("/help", "bold"),
+                (" for commands, ", "dim"),
+                ("@path", "bold"),
+                (" to attach files.", "dim"),
+            )
+        )
+        for note in self.term.notes:
+            await self.notice(note, "info")
+        self.ready = True
+        self.refresh_status()
+
+    # ================================================================ input
+    @on(PromptInput.Submitted)
+    async def handle_submit(self, event: PromptInput.Submitted) -> None:
+        value = event.value
+        if value.startswith("/") and await self.commands.dispatch(value):
+            return
+        if not self.ready:
+            await self.notice("Agent is not connected yet.", "warning")
+            return
+        if self.busy:
+            await self.notice("Agent is busy — press Esc to cancel the current turn.", "warning")
+            return
+        self.run_prompt(value)
+
+    @work(exclusive=True, group="prompt")
+    async def run_prompt(self, text: str) -> None:
+        snapshot = self.snapshot if self.config.ide.mode != "off" else None
+        blocks, parts = build_prompt(
+            text,
+            self.cwd,
+            self.session.prompt_capabilities,
+            snapshot=snapshot,
+            attach_active=self.config.ide.attach_active_editor,
+        )
+        await self.mount_entry(UserMessage(text))
+        if parts.mentions:
+            names = ", ".join(m.raw for m in parts.mentions)
+            await self.notice(f"📎 attached {names}")
+        self._end_message()
+        self._plan = None
+        self.busy = True
+        try:
+            resp = await self.session.prompt(blocks)
+        except Exception as exc:
+            await self.notice(f"Prompt failed: {exc}", "error")
+        else:
+            if resp.stop_reason != "end_turn":
+                await self.notice(f"⏹ stopped: {resp.stop_reason}", "warning")
+            if resp.usage:
+                self.usage = (resp.usage.total_tokens, self.usage[1] if self.usage else 0)
+        finally:
+            self.busy = False
+            self._end_message()
+            self.refresh_status()
+
+    def _end_message(self) -> None:
+        self._message = None
+        self._thought = None
+
+    # ================================================================ ClientEvents
+    async def on_session_update(self, session_id: str, update: SessionUpdate) -> None:  # noqa: PLR0912
+        match update.session_update:
+            case "agent_message_chunk":
+                self._thought = None
+                text = getattr(update.content, "text", None)
+                if text is None:
+                    return
+                if self._message is None:
+                    self._message = AgentMessage()
+                    await self.mount_entry(self._message)
+                await self._message.add_chunk(text)
+                self.transcript.scroll_end(animate=False)
+            case "agent_thought_chunk":
+                if not self.show_thoughts:
+                    return
+                text = getattr(update.content, "text", None)
+                if text is None:
+                    return
+                if self._thought is None:
+                    self._message = None
+                    self._thought = ThoughtBlock()
+                    await self.mount_entry(self._thought)
+                self._thought.add_chunk(text)
+            case "user_message_chunk":
+                # Replayed history from session/load.
+                if text := getattr(update.content, "text", None):
+                    self._end_message()
+                    await self.mount_entry(UserMessage(text))
+            case "tool_call":
+                self._end_message()
+                widget = ToolCallWidget(update)  # type: ignore[arg-type]
+                self._tools[widget.tool_call_id] = widget
+                await self.mount_entry(widget)
+            case "tool_call_update":
+                widget = self._tools.get(update.tool_call_id)  # type: ignore[union-attr]
+                if widget is None:
+                    return
+                widget.apply(update)  # type: ignore[arg-type]
+                if (
+                    update.status == "completed"  # type: ignore[union-attr]
+                    and widget.kind in ("edit", "delete", "move")
+                    and self.config.ide.open_edited_files
+                    and widget.locations
+                ):
+                    path, line = widget.locations[0]
+                    await open_in_editor(self.term, Path(path), line)
+            case "plan":
+                if self._plan is None:
+                    self._end_message()
+                    self._plan = PlanWidget()
+                    await self.mount_entry(self._plan)
+                self._plan.set_entries(update.entries)  # type: ignore[union-attr]
+            case "available_commands_update":
+                self.available_commands = list(update.available_commands)  # type: ignore[union-attr]
+            case "current_mode_update":
+                self.session.apply_mode(update.current_mode_id)  # type: ignore[union-attr]
+                self.refresh_status()
+            case "config_option_update":
+                self.session.apply_config_options(update.config_options)  # type: ignore[union-attr]
+                self.refresh_status()
+            case "usage_update":
+                self.usage = (update.used, update.size)  # type: ignore[union-attr]
+                self.refresh_status()
+            case "session_info_update":
+                if update.title:  # type: ignore[union-attr]
+                    self.session_title = update.title  # type: ignore[union-attr]
+                    self.refresh_status()
+            case "notice":
+                await self.notice(
+                    f"{update.title}" + (f": {update.description}" if update.description else ""),  # type: ignore[union-attr]
+                    str(update.severity),  # type: ignore[union-attr]
+                )
+            case _:
+                pass
+
+    async def ask_permission(
+        self, tool_call: ToolCallUpdate, options: list[PermissionOption]
+    ) -> PermissionDecision:
+        future: asyncio.Future[str | None] = asyncio.get_running_loop().create_future()
+
+        def _done(result: str | None) -> None:
+            if not future.done():
+                future.set_result(result)
+
+        self.bell()
+        await self.push_screen(PermissionScreen(tool_call, options), callback=_done)
+        return PermissionDecision(option_id=await future)
+
+    def on_file_written(self, path: Path) -> None:
+        self.call_later(self.notice, f"✏️  wrote {path}")
+        if self.config.ide.open_edited_files:
+            self.run_worker(open_in_editor(self.term, path), group="open")
+
+    def on_terminal_started(self, terminal_id: str, display: str) -> None:
+        self.call_later(self.notice, f"⚡ {terminal_id}: {display}")
+
+    # ================================================================ actions
+    async def action_interrupt(self) -> None:
+        if self.busy:
+            await self.session.cancel()
+            await self.notice("Cancelling…", "warning")
+
+    async def action_ctrl_c(self) -> None:
+        if self.busy:
+            await self.action_interrupt()
+            return
+        now = time.monotonic()
+        if now - self._last_ctrl_c < 2.0:
+            await self.action_quit()
+            return
+        self._last_ctrl_c = now
+        self.notify("Press Ctrl+C again to quit", timeout=2)
+
+    async def action_clear_transcript(self) -> None:
+        await self.transcript.remove_children()
+        self._tools.clear()
+        self._end_message()
+        self._plan = None
+
+    def action_toggle_thoughts(self) -> None:
+        self.show_thoughts = not self.show_thoughts
+        for block in self.query(ThoughtBlock):
+            block.display = self.show_thoughts
+        self.notify(f"Thoughts {'shown' if self.show_thoughts else 'hidden'}", timeout=1.5)
+
+    async def action_quit(self) -> None:
+        await self.shutdown()
+        self.exit()
+
+    async def on_unmount(self) -> None:
+        await self.shutdown()
+
+    async def shutdown(self) -> None:
+        if self._shut_down:
+            return
+        self._shut_down = True
+        if self.busy:
+            await self.session.cancel()
+        with contextlib.suppress(Exception):  # best-effort teardown
+            await asyncio.wait_for(self.session.close(), timeout=5)

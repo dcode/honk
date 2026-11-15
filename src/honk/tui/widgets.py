@@ -1,0 +1,267 @@
+"""Transcript widgets."""
+
+from __future__ import annotations
+
+import difflib
+import json
+from typing import TYPE_CHECKING, Any, ClassVar
+
+from rich.console import Group, RenderableType
+from rich.syntax import Syntax
+from rich.text import Text
+from textual.binding import Binding, BindingType
+from textual.containers import Vertical
+from textual.message import Message
+from textual.reactive import reactive
+from textual.widgets import Collapsible, Markdown, Static, TextArea
+
+if TYPE_CHECKING:
+    from acp.schema import (
+        ContentToolCallContent,
+        FileEditToolCallContent,
+        PlanEntry,
+        TerminalToolCallContent,
+        ToolCallProgress,
+        ToolCallStart,
+    )
+
+    type ToolContent = ContentToolCallContent | FileEditToolCallContent | TerminalToolCallContent
+
+STATUS_ICON = {
+    "pending": ("○", "dim"),
+    "in_progress": ("◐", "yellow"),
+    "completed": ("●", "green"),
+    "failed": ("✗", "red"),
+}
+KIND_ICON = {
+    "read": "📖",
+    "edit": "✏️ ",
+    "delete": "🗑 ",
+    "move": "📦",
+    "search": "🔎",
+    "execute": "⚡",
+    "think": "💭",
+    "fetch": "🌐",
+    "switch_mode": "🔀",
+    "other": "🔧",
+}
+PLAN_ICON = {"pending": "☐", "in_progress": "◐", "completed": "☑"}
+MAX_TOOL_TEXT = 4000
+
+
+class UserMessage(Static):
+    def __init__(self, text: str) -> None:
+        super().__init__(Text(text), classes="user-message")
+
+
+class SystemNotice(Static):
+    def __init__(self, text: str | Text, *, severity: str = "info") -> None:
+        super().__init__(
+            text if isinstance(text, Text) else Text(text), classes=f"notice {severity}"
+        )
+
+
+class AgentMessage(Markdown):
+    """Streaming markdown; chunks are appended as they arrive."""
+
+    def __init__(self) -> None:
+        super().__init__("", classes="agent-message")
+        self.raw = ""
+
+    async def add_chunk(self, text: str) -> None:
+        self.raw += text
+        await self.append(text)
+
+
+class ThoughtBlock(Collapsible):
+    def __init__(self, *, collapsed: bool = True) -> None:
+        self._body = Static("", classes="thought-body")
+        self.raw = ""
+        super().__init__(self._body, title="thinking…", collapsed=collapsed, classes="thought")
+
+    def add_chunk(self, text: str) -> None:
+        self.raw += text
+        self._body.update(Text(self.raw, style="italic dim"))
+        first = self.raw.strip().splitlines()[0] if self.raw.strip() else "thinking…"
+        self.title = f"💭 {first[:80]}"
+
+
+def render_diff(path: str, old: str | None, new: str) -> RenderableType:
+    diff = "".join(
+        difflib.unified_diff(
+            (old or "").splitlines(keepends=True),
+            new.splitlines(keepends=True),
+            fromfile=f"a/{path}" if old is not None else "/dev/null",
+            tofile=f"b/{path}",
+            n=2,
+        )
+    )
+    if len(diff) > MAX_TOOL_TEXT:
+        diff = diff[:MAX_TOOL_TEXT] + "\n… (diff truncated)\n"
+    return Syntax(diff or "(no changes)", "diff", theme="ansi_dark", word_wrap=True)
+
+
+def _content_text(block: Any) -> str:
+    text = getattr(block, "text", None)
+    if isinstance(text, str):
+        return text
+    uri = getattr(block, "uri", None)
+    if isinstance(uri, str):
+        return f"[{getattr(block, 'name', uri)}]({uri})"
+    resource = getattr(block, "resource", None)
+    if resource is not None:
+        return str(getattr(resource, "text", "") or getattr(resource, "uri", ""))
+    return f"<{getattr(block, 'type', 'content')}>"
+
+
+class ToolCallWidget(Vertical):
+    """One tool call, updated in place as ``tool_call_update`` notifications arrive."""
+
+    status: reactive[str] = reactive("pending")
+
+    def __init__(self, start: ToolCallStart) -> None:
+        super().__init__(classes="tool-call")
+        self.tool_call_id = start.tool_call_id
+        self.title_text = start.title
+        self.kind = start.kind or "other"
+        self.locations: list[tuple[str, int | None]] = []
+        self.terminal_ids: list[str] = []
+        self.raw_input: Any = start.raw_input
+        self._header = Static(classes="tool-header")
+        self._body = Static(classes="tool-body")
+        self._contents: list[ToolContent] = list(start.content or [])
+        self._set_locations(start.locations)
+        self.set_reactive(ToolCallWidget.status, start.status or "pending")
+
+    def compose(self):  # noqa: ANN201
+        yield self._header
+        yield self._body
+
+    def on_mount(self) -> None:
+        self._refresh()
+
+    def _set_locations(self, locations: Any) -> None:
+        if locations:
+            self.locations = [(loc.path, loc.line) for loc in locations]
+
+    def apply(self, update: ToolCallProgress) -> None:
+        if update.title:
+            self.title_text = update.title
+        if update.kind:
+            self.kind = update.kind
+        if update.content is not None:
+            self._contents = list(update.content)
+        if update.raw_input is not None:
+            self.raw_input = update.raw_input
+        self._set_locations(update.locations)
+        if update.status:
+            self.status = update.status
+        self._refresh()
+
+    def watch_status(self) -> None:
+        self._refresh()
+
+    def _refresh(self) -> None:
+        if not self.is_mounted:
+            return
+        icon, style = STATUS_ICON.get(self.status, ("?", ""))
+        header = Text.assemble(
+            (f"{icon} ", style),
+            (KIND_ICON.get(self.kind, "🔧") + " ", ""),
+            (self.title_text, "bold"),
+        )
+        if self.locations:
+            path, line = self.locations[0]
+            header.append(f"  {path}{f':{line}' if line else ''}", style="dim")
+        self._header.update(header)
+        self.set_class(self.status == "failed", "failed")
+
+        parts: list[RenderableType] = []
+        for item in self._contents:
+            match item.type:
+                case "diff":
+                    parts.append(render_diff(item.path, item.old_text, item.new_text))
+                case "terminal":
+                    self.terminal_ids.append(item.terminal_id)
+                    parts.append(Text(f"[terminal {item.terminal_id}]", style="dim"))
+                case _:
+                    text = _content_text(item.content)
+                    if len(text) > MAX_TOOL_TEXT:
+                        text = text[:MAX_TOOL_TEXT] + "\n… (truncated)"
+                    parts.append(Text(text, style="dim"))
+        if not parts and self.raw_input and self.status in ("pending", "in_progress"):
+            try:
+                preview = json.dumps(self.raw_input, indent=None, default=str)
+            except TypeError:
+                preview = str(self.raw_input)
+            parts.append(Text(preview[:300], style="dim italic"))
+        self._body.update(Group(*parts) if parts else "")
+        self._body.display = bool(parts)
+
+
+class PlanWidget(Static):
+    def __init__(self) -> None:
+        super().__init__(classes="plan")
+
+    def set_entries(self, entries: list[PlanEntry]) -> None:
+        text = Text("Plan\n", style="bold")
+        for e in entries:
+            style = {"completed": "dim strike", "in_progress": "bold yellow"}.get(e.status, "")
+            text.append(f"  {PLAN_ICON.get(e.status, '☐')} {e.content}\n", style=style)
+        self.update(text)
+
+
+class PromptInput(TextArea):
+    """Multi-line input. Enter submits; Ctrl+J / Alt+Enter insert a newline."""
+
+    BINDINGS: ClassVar[list[BindingType]] = [
+        Binding("enter", "submit", "Send", show=True, priority=True),
+        Binding("ctrl+j,alt+enter", "newline", "Newline", show=False, priority=True),
+        Binding("up", "history_prev", show=False),
+        Binding("down", "history_next", show=False),
+    ]
+
+    class Submitted(Message):
+        def __init__(self, value: str) -> None:
+            super().__init__()
+            self.value = value
+
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(soft_wrap=True, show_line_numbers=False, tab_behavior="focus", **kwargs)
+        self.prompt_history: list[str] = []
+        self._hist_idx: int | None = None
+
+    def action_submit(self) -> None:
+        value = self.text.strip()
+        if not value:
+            return
+        self.prompt_history.append(value)
+        self._hist_idx = None
+        self.clear()
+        self.post_message(self.Submitted(value))
+
+    def action_newline(self) -> None:
+        self.insert("\n")
+
+    def action_history_prev(self) -> None:
+        if self.cursor_location[0] != 0 or not self.prompt_history:
+            self.action_cursor_up()
+            return
+        self._hist_idx = (
+            len(self.prompt_history) - 1 if self._hist_idx is None else max(0, self._hist_idx - 1)
+        )
+        self.text = self.prompt_history[self._hist_idx]
+        self.move_cursor(self.document.end)
+
+    def action_history_next(self) -> None:
+        last_line = self.document.line_count - 1
+        if self._hist_idx is None or self.cursor_location[0] != last_line:
+            self.action_cursor_down()
+            return
+        self._hist_idx += 1
+        if self._hist_idx >= len(self.prompt_history):
+            self._hist_idx = None
+            self.text = ""
+        else:
+            self.text = self.prompt_history[self._hist_idx]
+        self.move_cursor(self.document.end)

@@ -1,0 +1,244 @@
+"""Slash commands handled by honk itself.
+
+Anything not handled here falls through to the agent as plain prompt text; ACP
+agents advertise their own commands via ``available_commands_update`` and
+receive them as ``/name args`` in a normal prompt.
+"""
+
+from __future__ import annotations
+
+import shlex
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from rich.table import Table
+from rich.text import Text
+
+from honk.ide import collect_context, open_in_editor
+from honk.tui.widgets import SystemNotice
+
+if TYPE_CHECKING:
+    from honk.tui.app import HonkApp
+
+type Handler = Callable[[list[str]], Awaitable[None]]
+
+
+@dataclass(frozen=True, slots=True)
+class LocalCommand:
+    name: str
+    usage: str
+    help: str
+    handler: Handler
+
+
+class CommandRouter:
+    def __init__(self, app: HonkApp) -> None:
+        self.app = app
+        self.commands: dict[str, LocalCommand] = {}
+        for name, usage, help_, fn in [
+            ("help", "/help", "Show this help", self.cmd_help),
+            ("quit", "/quit", "Exit honk (also /exit, Ctrl+C twice)", self.cmd_quit),
+            ("exit", "/exit", "", self.cmd_quit),
+            ("new", "/new", "Start a fresh agent session", self.cmd_new),
+            ("clear", "/clear", "Clear the transcript (session continues)", self.cmd_clear),
+            ("mode", "/mode [id]", "List or switch agent session modes", self.cmd_mode),
+            ("config", "/config [id value]", "List or set agent config options", self.cmd_config),
+            ("model", "/model [value]", "Show or set the model (if exposed)", self.cmd_model),
+            ("context", "/context", "Show detected editor/git context", self.cmd_context),
+            ("open", "/open path[:line]", "Open a file in the hosting editor", self.cmd_open),
+            ("load", "/load session-id", "Resume a previous agent session", self.cmd_load),
+            ("yolo", "/yolo", "Toggle auto-approve of every tool call", self.cmd_yolo),
+            ("log", "/log", "Show the agent stderr log path", self.cmd_log),
+        ]:
+            self.commands[name] = LocalCommand(name, usage, help_, fn)
+
+    async def dispatch(self, line: str) -> bool:
+        """Run a local command. Returns False if the line should go to the agent."""
+        try:
+            argv = shlex.split(line[1:])
+        except ValueError:
+            argv = line[1:].split()
+        if not argv:
+            return False
+        name, args = argv[0].lower(), argv[1:]
+        if (cmd := self.commands.get(name)) is None:
+            if any(c.name == name for c in self.app.available_commands):
+                return False
+            await self.say(f"Unknown command /{name}. Try /help.", "warning")
+            return True
+        await cmd.handler(args)
+        return True
+
+    async def say(self, text: str | Text, severity: str = "info") -> None:
+        await self.app.mount_entry(SystemNotice(text, severity=severity))
+
+    async def show(self, table: Table) -> None:
+        widget = SystemNotice("")
+        await self.app.mount_entry(widget)
+        widget.update(table)
+
+    # ----------------------------------------------------------------- handlers
+    async def cmd_help(self, _: list[str]) -> None:
+        table = Table(title="honk commands", show_header=False, box=None, pad_edge=False)
+        table.add_column(style="bold cyan")
+        table.add_column()
+        for c in self.commands.values():
+            if c.help:
+                table.add_row(c.usage, c.help)
+        for c in self.app.available_commands:
+            table.add_row(f"/{c.name}", f"[agent] {c.description}")
+        table.add_row("@path", "Attach a file or directory to the prompt")
+        table.add_row("Esc", "Cancel the running turn")
+        table.add_row("Ctrl+J", "Insert a newline")
+        await self.show(table)
+
+    async def cmd_quit(self, _: list[str]) -> None:
+        await self.app.action_quit()
+
+    async def cmd_new(self, _: list[str]) -> None:
+        if self.app.busy:
+            await self.say("Cancel the running turn first (Esc).", "warning")
+            return
+        await self.app.action_clear_transcript()
+        sid = await self.app.session.new_session()
+        self.app.session_title = None
+        self.app.usage = None
+        self.app.refresh_status()
+        await self.say(f"New session {sid}")
+
+    async def cmd_clear(self, _: list[str]) -> None:
+        await self.app.action_clear_transcript()
+
+    async def cmd_mode(self, args: list[str]) -> None:
+        modes = self.app.session.modes
+        if modes is None:
+            await self.say("This agent does not expose session modes.", "warning")
+            return
+        if not args:
+            table = Table(show_header=False, box=None)
+            for m in modes.available_modes:
+                marker = "▶" if m.id == modes.current_mode_id else " "
+                table.add_row(marker, m.id, m.description or m.name)
+            await self.show(table)
+            return
+        try:
+            await self.app.session.set_mode(args[0])
+        except (ValueError, RuntimeError) as exc:
+            await self.say(str(exc), "error")
+            return
+        self.app.refresh_status()
+        await self.say(f"Mode → {args[0]}")
+
+    async def cmd_config(self, args: list[str]) -> None:
+        opts = self.app.session.config_options
+        if not opts:
+            await self.say("This agent does not expose config options.", "warning")
+            return
+        if len(args) < 2:
+            table = Table(box=None)
+            table.add_column("id", style="bold")
+            table.add_column("value")
+            table.add_column("choices", style="dim")
+            for o in opts:
+                choices = ""
+                if o.type == "select":
+                    values = [getattr(c, "value", None) for c in o.options]
+                    choices = ", ".join(v for v in values if v)[:200]
+                table.add_row(o.id, str(o.current_value), choices)
+            await self.show(table)
+            return
+        cid, raw = args[0], " ".join(args[1:])
+        opt = next((o for o in opts if o.id == cid), None)
+        if opt is None:
+            await self.say(f"Unknown config option {cid!r}", "error")
+            return
+        value: str | bool = (
+            raw.lower() in ("1", "true", "on", "yes") if opt.type == "boolean" else raw
+        )
+        try:
+            await self.app.session.set_config_option(cid, value)
+        except Exception as exc:
+            await self.say(f"Failed: {exc}", "error")
+            return
+        self.app.refresh_status()
+        await self.say(f"{cid} → {value}")
+
+    async def cmd_model(self, args: list[str]) -> None:
+        opt = next(
+            (o for o in self.app.session.config_options if getattr(o, "category", None) == "model"),
+            None,
+        )
+        if opt is None:
+            await self.say("This agent does not expose a model option over ACP.", "warning")
+            return
+        await self.cmd_config([opt.id, *args] if args else [])
+
+    async def cmd_context(self, _: list[str]) -> None:
+        app = self.app
+        snap = await collect_context(app.cwd, app.config.ide, app.term)
+        app.snapshot = snap
+        t = Text()
+        term = app.term
+        t.append("terminal: ", style="bold")
+        t.append(f"{term.host.value} on {term.os_name}")
+        if badges := term.badges():
+            t.append(f" [{', '.join(badges)}]")
+        t.append("\neditor cli: ", style="bold")
+        t.append(term.editor_cli or "—")
+        t.append("\ncontext source: ", style="bold")
+        t.append(snap.source)
+        if snap.captured_at:
+            t.append(f" (state written {snap.captured_at:%H:%M:%S} UTC)", style="dim")
+        if snap.detail:
+            t.append(f"\n  {snap.detail}", style="dim")
+        for ed in snap.editors:
+            t.append(f"\n  {'▶' if ed.active else ' '} {ed.path}")
+        if snap.modified:
+            t.append("\nmodified:", style="bold")
+            for p in snap.modified:
+                t.append(f"\n    {p}")
+        for note in term.notes:
+            t.append(f"\nnote: {note}", style="dim")
+        await self.say(t)
+
+    async def cmd_open(self, args: list[str]) -> None:
+        if not args:
+            await self.say("Usage: /open path[:line]", "warning")
+            return
+        target, sep, line_s = args[0].rpartition(":")
+        if not sep or not line_s.isdigit():  # no line suffix (or a Windows drive colon)
+            target, line_s = args[0], ""
+        path = Path(target).expanduser()  # noqa: ASYNC240 - expanduser only
+        if not path.is_absolute():
+            path = self.app.cwd / path
+        line = int(line_s) if line_s else None
+        if not await open_in_editor(self.app.term, path, line):
+            await self.say("No editor CLI available (not in a VS Code terminal?).", "warning")
+
+    async def cmd_load(self, args: list[str]) -> None:
+        if not args:
+            await self.say("Usage: /load <session-id>", "warning")
+            return
+        if not self.app.session.can_load_session:
+            await self.say("This agent does not support loading sessions.", "warning")
+            return
+        await self.app.action_clear_transcript()
+        try:
+            await self.app.session.load_session(args[0])
+        except Exception as exc:
+            await self.say(f"Load failed: {exc}", "error")
+            return
+        self.app.refresh_status()
+        await self.say(f"Loaded session {args[0]}")
+
+    async def cmd_yolo(self, _: list[str]) -> None:
+        policy = self.app.session.client.policy
+        policy.yolo = not policy.yolo
+        self.app.refresh_status()
+        state = "ON — every tool call is auto-approved" if policy.yolo else "off"
+        await self.say(f"yolo {state}", "warning" if policy.yolo else "info")
+
+    async def cmd_log(self, _: list[str]) -> None:
+        await self.say(f"agent stderr: {self.app.session.stderr_log}")

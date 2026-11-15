@@ -1,0 +1,303 @@
+"""Drive the Textual app headlessly against the fake ACP agent."""
+
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+import pytest
+from textual.widgets import Static
+
+from honk.config import Config, IdeConfig, PermissionsConfig, UiConfig
+from honk.environment import Host, TerminalEnv
+from honk.ide.base import EditorSnapshot, OpenEditor
+from honk.tui.app import HonkApp, fmt_tokens, short_path
+from honk.tui.screens import PermissionScreen
+from honk.tui.widgets import (
+    AgentMessage,
+    PlanWidget,
+    PromptInput,
+    SystemNotice,
+    ThoughtBlock,
+    ToolCallWidget,
+    UserMessage,
+)
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from textual.pilot import Pilot
+
+TERM = TerminalEnv(host=Host.VSCODE, os_name="Linux", is_ssh=True, notes=["a note"])
+
+
+def make_app(config: Config, workspace: Path) -> HonkApp:
+    return HonkApp(config, workspace, TERM)
+
+
+async def wait_for(pilot: Pilot[None], cond: Callable[[], bool], timeout: float = 10) -> None:
+    async with asyncio.timeout(timeout):
+        while not cond():
+            await pilot.pause(0.05)
+
+
+async def submit(pilot: Pilot[None], text: str) -> None:
+    app = pilot.app
+    prompt = app.query_one(PromptInput)
+    prompt.text = text
+    prompt.focus()
+    await pilot.press("enter")
+    await pilot.pause()
+
+
+def notices(app: HonkApp) -> str:
+    return "\n".join(str(n.render()) for n in app.query(SystemNotice))
+
+
+async def test_boot_and_echo(config: Config, workspace: Path) -> None:
+    app = make_app(config, workspace)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await wait_for(pilot, lambda: app.ready)
+        status = str(app.query_one("#status-bar", Static).render())
+        assert "Fake Agent 9.9" in status
+        assert "mode: ask" in status
+        assert "model: small" in status
+        assert "vscode, ssh" in status
+        assert "a note" in notices(app)
+
+        await submit(pilot, "echo hi there @main.py")
+        await wait_for(pilot, lambda: not app.busy and bool(app.query(AgentMessage)))
+        msg = app.query_one(AgentMessage)
+        assert msg.raw.strip().startswith("hi there")
+        assert "[1 attachments]" in msg.raw
+        assert app.query(UserMessage)
+        assert app.query(ThoughtBlock)
+        assert "attached main.py" in notices(app)
+        assert app.usage == (1500, 200000)
+        assert "ctx 2k/200k" in str(app.query_one("#status-bar", Static).render())
+        assert [c.name for c in app.available_commands] == ["compact"]
+
+
+async def test_tool_call_and_plan(config: Config, workspace: Path) -> None:
+    app = make_app(config, workspace)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await wait_for(pilot, lambda: app.ready)
+        await submit(pilot, "tool")
+        await wait_for(pilot, lambda: not app.busy and bool(app.query(AgentMessage)))
+        tool = app.query_one(ToolCallWidget)
+        assert tool.status == "completed"
+        assert tool.locations == [("/tmp/x.py", 3)]
+        assert app.query_one(PlanWidget)
+        assert "☑ look" in str(app.query_one(PlanWidget).render())
+
+
+async def test_permission_modal(config: Config, workspace: Path) -> None:
+    app = make_app(config, workspace)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await wait_for(pilot, lambda: app.ready)
+        await submit(pilot, "permission")
+        await wait_for(pilot, lambda: isinstance(app.screen, PermissionScreen))
+        await pilot.press("3")  # Deny
+        await wait_for(pilot, lambda: not app.busy)
+        assert "outcome=no" in app.query_one(AgentMessage).raw
+
+        await submit(pilot, "permission")
+        await wait_for(pilot, lambda: isinstance(app.screen, PermissionScreen))
+        await pilot.press("escape")
+        await wait_for(pilot, lambda: not app.busy)
+        assert "outcome=cancelled" in app.query(AgentMessage).last().raw
+
+        await submit(pilot, "permission")
+        await wait_for(pilot, lambda: isinstance(app.screen, PermissionScreen))
+        await pilot.click("#opt-2")  # Always
+        await wait_for(pilot, lambda: not app.busy)
+        assert "outcome=always" in app.query(AgentMessage).last().raw
+        # Remembered: next identical request is auto-approved without a modal.
+        await submit(pilot, "permission")
+        await wait_for(
+            pilot, lambda: not app.busy and "outcome=yes" in app.query(AgentMessage).last().raw
+        )
+
+
+async def test_cancel_and_busy(config: Config, workspace: Path) -> None:
+    app = make_app(config, workspace)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await wait_for(pilot, lambda: app.ready)
+        await submit(pilot, "slow")
+        await wait_for(pilot, lambda: bool(app.query(AgentMessage)))
+        assert app.busy
+        await submit(pilot, "echo again")
+        assert "busy" in notices(app)
+        await pilot.press("escape")
+        await wait_for(pilot, lambda: not app.busy)
+        assert "stopped: cancelled" in notices(app)
+
+
+async def test_ctrl_c(config: Config, workspace: Path) -> None:
+    app = make_app(config, workspace)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await wait_for(pilot, lambda: app.ready)
+        await submit(pilot, "slow")
+        await wait_for(pilot, lambda: app.busy and bool(app.query(AgentMessage)))
+        await pilot.press("ctrl+c")
+        await wait_for(pilot, lambda: not app.busy)
+        await pilot.press("ctrl+c")
+        await pilot.press("ctrl+c")
+        await pilot.pause(0.2)
+    assert app.return_code == 0
+
+
+async def test_prompt_error(config: Config, workspace: Path) -> None:
+    app = make_app(config, workspace)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await wait_for(pilot, lambda: app.ready)
+        await submit(pilot, "fail")
+        await wait_for(pilot, lambda: "Prompt failed" in notices(app))
+
+
+async def test_slash_commands(config: Config, workspace: Path) -> None:
+    app = make_app(config, workspace)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await wait_for(pilot, lambda: app.ready)
+        for cmd in ["/help", "/mode", "/config", "/context", "/log", "/bogus", "/open", "/load"]:
+            await submit(pilot, cmd)
+        await submit(pilot, "/mode auto")
+        await wait_for(
+            pilot, lambda: "mode: auto" in str(app.query_one("#status-bar", Static).render())
+        )
+        await submit(pilot, "/mode nope")
+        await submit(pilot, "/model large")
+        await wait_for(
+            pilot, lambda: "model: large" in str(app.query_one("#status-bar", Static).render())
+        )
+        await submit(pilot, "/config nope x")
+        await submit(pilot, "/yolo")
+        assert app.session.client.policy.yolo
+        assert "yolo" in str(app.query_one("#status-bar", Static).render())
+        await submit(pilot, "/yolo")
+        await submit(pilot, "/open main.py:3")
+        out = notices(app)
+        assert "Unknown command /bogus" in out
+        assert "unknown mode" in out
+        assert "Unknown config option" in out
+        assert "agent stderr" in out
+        assert "No editor CLI" in out
+        assert "Usage: /load" in out
+
+        await submit(pilot, "/load old-9")
+        await wait_for(pilot, lambda: "Loaded session old-9" in notices(app))
+        assert app.query(UserMessage)
+
+        await submit(pilot, "/new")
+        await wait_for(pilot, lambda: "New session" in notices(app))
+        await submit(pilot, "/clear")
+        await pilot.pause()
+        assert not app.query(UserMessage)
+
+        # Agent-advertised commands fall through to the agent as prompt text.
+        await submit(pilot, "/compact")
+        await wait_for(pilot, lambda: not app.busy and bool(app.query(AgentMessage)))
+        assert "unknown: /compact" in app.query_one(AgentMessage).raw
+
+        await submit(pilot, "/quit")
+        await pilot.pause(0.2)
+
+
+async def test_keyboard_actions(config: Config, workspace: Path) -> None:
+    app = make_app(config, workspace)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await wait_for(pilot, lambda: app.ready)
+        await submit(pilot, "echo x")
+        await wait_for(pilot, lambda: not app.busy and bool(app.query(ThoughtBlock)))
+        await pilot.press("ctrl+t")
+        assert not app.query_one(ThoughtBlock).display
+        await pilot.press("ctrl+l")
+        await pilot.pause()
+        assert not app.query(AgentMessage)
+        await pilot.press("escape")  # not busy: no-op
+
+
+async def test_prompt_history_and_newline(config: Config, workspace: Path) -> None:
+    app = make_app(config, workspace)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await wait_for(pilot, lambda: app.ready)
+        prompt = app.query_one(PromptInput)
+        await submit(pilot, "/help")
+        await submit(pilot, "/log")
+        prompt.focus()
+        await pilot.press("up")
+        assert prompt.text == "/log"
+        await pilot.press("up")
+        assert prompt.text == "/help"
+        await pilot.press("down")
+        assert prompt.text == "/log"
+        await pilot.press("down")
+        assert prompt.text == ""
+        await pilot.press("a", "ctrl+j", "b")
+        assert prompt.text == "a\nb"
+        await pilot.press("up")  # moves cursor, not history, when not on first line
+        assert prompt.text == "a\nb"
+        prompt.text = "   "
+        await pilot.press("enter")  # blank: ignored
+        assert len(prompt.prompt_history) == 2
+
+
+async def test_context_bar(config: Config, workspace: Path) -> None:
+    cfg = config.model_copy(update={"ide": IdeConfig(mode="vscode")})
+    app = make_app(cfg, workspace)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await wait_for(pilot, lambda: app.ready)
+        app.snapshot = EditorSnapshot(
+            source="vscode",
+            editors=[
+                OpenEditor(workspace / "main.py", active=True),
+                OpenEditor(Path("/elsewhere.py")),
+            ],
+            modified=[workspace / "main.py"],
+        )
+        app._render_context_bar()  # pyright: ignore[reportPrivateUsage]
+        bar = str(app.query_one("#context-bar", Static).render())
+        assert "main.py" in bar
+        assert "+1 open" in bar
+        assert "1 modified" in bar
+        app.snapshot = EditorSnapshot(
+            source="vscode", editors=[OpenEditor(Path("/x/y.py"), active=True)]
+        )
+        app._render_context_bar()  # pyright: ignore[reportPrivateUsage]
+        assert "/x/y.py" in str(app.query_one("#context-bar", Static).render())
+
+        # The editor context is sent along with prompts.
+        await submit(pilot, "echo ctx")
+        await wait_for(pilot, lambda: not app.busy and bool(app.query(AgentMessage)))
+
+
+async def test_agent_missing(workspace: Path) -> None:
+    cfg = Config(ui=UiConfig(theme="textual-light"), ide=IdeConfig(mode="off"))
+    cfg = cfg.model_validate({**cfg.model_dump(), "agent": {"command": ["no-such-agent-binary"]}})
+    app = make_app(cfg, workspace)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await wait_for(pilot, lambda: "Could not start agent" in notices(app))
+        await submit(pilot, "hello")
+        assert "not connected" in notices(app)
+
+
+async def test_file_write_notice(config: Config, workspace: Path) -> None:
+    cfg = config.model_copy(update={"permissions": PermissionsConfig(yolo=True)})
+    app = make_app(cfg, workspace)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await wait_for(pilot, lambda: app.ready)
+        await submit(pilot, f"write {workspace / 'w.txt'}")
+        await wait_for(pilot, lambda: "wrote" in notices(app))
+        await submit(pilot, "term python3 -c print(1)")
+        await wait_for(pilot, lambda: "term-1" in notices(app))
+
+
+@pytest.mark.parametrize(("n", "s"), [(5, "5"), (1500, "2k"), (200000, "200k")])
+def test_fmt_tokens(n: int, s: str) -> None:
+    assert fmt_tokens(n) == s
+
+
+def test_short_path() -> None:
+    assert short_path(Path.home() / "x").startswith("~/")
+    assert short_path(Path("/opt/x")) == "/opt/x"
