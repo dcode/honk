@@ -146,7 +146,7 @@ flowchart TD
     - Add a config switch `[agent] steer = "auto" | "off"`, since the method name is
       "unstable".
     - Steer text goes through the same `@mention` / attachment rules as prompts (VULN-06).
-  - **Tests** (per CLAUDE.md): add steer handling and run-id `_meta` to
+  - **Tests** (per AGENTS.md): add steer handling and run-id `_meta` to
     `tests/fake_agent.py`. Cover queued → delivered, dropped-at-end, and stale-run-id in
     `test_session.py` and `test_app.py`.
   - **Validate against real goose**: confirm the `_meta` shapes and the error format.
