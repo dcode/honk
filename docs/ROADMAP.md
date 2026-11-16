@@ -12,6 +12,8 @@
   **Not yet run against a real `goose acp`** — every protocol path is exercised against
   `tests/fake_agent.py`.
 - Code lives at https://github.com/dcode/honk (`main`).
+- _2026-11-16_ — Planned **steer** (send a message into a running goose turn); design notes
+  under "Next up → Steer". Reference demo: `docs/reference/acp_steer.py`.
 - **Next step:** Execute Tier 1 security hardening (permission dialog visibility, git polling
   flags, `fetch` default removal) and validate against real Goose.
 
@@ -109,6 +111,45 @@ flowchart TD
       `terminal` content instead of just showing the id)
 - [ ] **Diff review for client writes**: (absorbed into Tier 2 VULN-01 confirmation gate)
 - [ ] ~~**Persist "allow always"** decisions per workspace~~ (dropped per security review on Issue #1: permissions remain ephemeral)
+- [ ] **Steer a running turn** (goose-only, unstable extension). Today, typing while the
+      agent is busy just shows "Agent is busy". With steer, Enter while busy would queue the
+      text into the active run instead. Reference client: `docs/reference/acp_steer.py`
+      (it auto-approves every permission, so copy the protocol details, not the handler).
+  - **Protocol**: request `_goose/unstable/session/steer` with
+    `{sessionId, expectedRunId, prompt: [ContentBlock…]}` → `{runId, messageId}`. In honk:
+    `session.conn.ext_method("goose/unstable/session/steer", …)` (the SDK adds the `_`).
+    Goose inserts it at the next gap between a model response and a tool call. A plain
+    `session/prompt` during an active run is rejected by goose with "use steer".
+  - **Run id**: from `session/update` → `session_info_update` with
+    `_meta.goose.activeRunId` (run id on start, `null` on end). Steer accepted:
+    `_meta.goose.queuedSteer = {messageId, runId}`. Delivered: `user_message_chunk` with the
+    same `messageId` and `_meta.goose.steer`. Check how the SDK exposes `_meta` on these
+    pydantic models (`field_meta` alias) before relying on it.
+  - **UI plan**:
+    - Track `active_run_id` in `HonkApp.on_session_update` (`session_info_update` branch).
+    - While busy and a run id is known, `handle_submit` steers instead of warning. Show the
+      text as a `UserMessage` marked "queued", then "delivered" when the matching
+      `user_message_chunk` arrives.
+    - Don't render that `user_message_chunk` a second time: today it's treated as replayed
+      history and mounts a new `UserMessage`.
+    - Esc still cancels.
+  - **Edge cases**:
+    - Steers not yet delivered are **dropped when the run ends**. On turn end, offer to resend
+      them as the next normal prompt (or do it automatically).
+    - A stale `expectedRunId` returns an error containing `actualRunId`. Refresh and retry
+      once only.
+    - Only works within one goose process. With `goose acp` over stdio, honk is the only
+      client, which is fine. Steering a run started elsewhere would need `goose serve`; out
+      of scope.
+  - **Gating**:
+    - Enable only after an `activeRunId` has been seen (no capability flag exists).
+    - Add a config switch `[agent] steer = "auto" | "off"`, since the method name is
+      "unstable".
+    - Steer text goes through the same `@mention` / attachment rules as prompts (VULN-06).
+  - **Tests** (per CLAUDE.md): add steer handling and run-id `_meta` to
+    `tests/fake_agent.py`. Cover queued → delivered, dropped-at-end, and stale-run-id in
+    `test_session.py` and `test_app.py`.
+  - **Validate against real goose**: confirm the `_meta` shapes and the error format.
 - [ ] **Transcript export** (`/save` to markdown)
 - [ ] Image paste / `@image.png` as `ImageContentBlock` when the agent supports images
 
