@@ -1,0 +1,37 @@
+# Install once with: uv run pre-commit install
+# Refresh the pinned revisions with: uv run pre-commit autoupdate
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: trailing-whitespace
+        exclude: ^docs/screenshot\.svg$
+      - id: end-of-file-fixer
+      - id: check-yaml
+      - id: check-added-large-files
+      - id: check-toml
+
+  # Python / uv / pyright / pytest / hatch
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.17.5
+    hooks:
+      - id: ruff-check
+        args: [--fix]
+      - id: ruff-format
+
+  # Markdown linting via rumdl
+  - repo: https://github.com/rvben/rumdl-pre-commit
+    rev: v0.3.4
+    hooks:
+      - id: rumdl
+      - id: rumdl-fmt
+
+  # Type checking via pyright
+  - repo: local
+    hooks:
+      - id: pyright
+        name: pyright (type check)
+        entry: uv run pyright
+        language: system
+        types: [python]
+        pass_filenames: false

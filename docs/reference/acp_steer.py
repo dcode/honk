@@ -32,13 +32,11 @@ class AcpClient:
         self._proc.stdin.write((json.dumps(msg) + "\n").encode())
         await self._proc.stdin.drain()
 
-    async def request(self, method: str, params: Json) -> Any:  # noqa: ANN401 - JSON-RPC result
+    async def request(self, method: str, params: Json) -> Any:
         msg_id = next(self._ids)
         fut: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
         self._pending[msg_id] = fut
-        await self._write(
-            {"jsonrpc": "2.0", "id": msg_id, "method": method, "params": params}
-        )
+        await self._write({"jsonrpc": "2.0", "id": msg_id, "method": method, "params": params})
         return await fut
 
     async def read_loop(self) -> None:
@@ -78,12 +76,8 @@ class AcpClient:
         if msg["method"] == "session/request_permission":
             options: list[Json] = msg["params"]["options"]
             # Pick the first "allow" option. Replace with a real prompt if you need one.
-            chosen = next(
-                (o for o in options if o["kind"].startswith("allow")), options[0]
-            )
-            result = {
-                "outcome": {"outcome": "selected", "optionId": chosen["optionId"]}
-            }
+            chosen = next((o for o in options if o["kind"].startswith("allow")), options[0])
+            result = {"outcome": {"outcome": "selected", "optionId": chosen["optionId"]}}
         if result is None:
             err = {"code": -32601, "message": f"unsupported: {msg['method']}"}
             await self._write({"jsonrpc": "2.0", "id": msg["id"], "error": err})
@@ -121,9 +115,7 @@ async def main(prompt: str) -> None:
     reader = asyncio.create_task(client.read_loop())
 
     await client.request("initialize", {"protocolVersion": 1, "clientCapabilities": {}})
-    session: Json = await client.request(
-        "session/new", {"cwd": str(Path.cwd()), "mcpServers": []}
-    )
+    session: Json = await client.request("session/new", {"cwd": str(Path.cwd()), "mcpServers": []})
     session_id: str = session["sessionId"]
 
     steerer = asyncio.create_task(steer_from_stdin(client, session_id))
