@@ -48,6 +48,7 @@ KIND_ICON = {
 }
 PLAN_ICON = {"pending": "☐", "in_progress": "◐", "completed": "☑"}
 MAX_TOOL_TEXT = 4000
+THOUGHT_FLUSH_SECONDS = 0.05
 
 
 class UserMessage(Static):
@@ -98,10 +99,12 @@ class ThoughtBlock(Collapsible):
 
     def add_chunk(self, text: str) -> None:
         self.raw += text
-        # Re-render at most once per frame, however many chunks arrive in between.
+        # Re-render at most every THOUGHT_FLUSH_SECONDS, however many chunks arrive.
+        # (A timer, not call_after_refresh: that waits for some *other* repaint and can
+        # leave the block stale when nothing else on screen changes.)
         if not self._flush_pending:
             self._flush_pending = True
-            self.call_after_refresh(self._flush)
+            self.set_timer(THOUGHT_FLUSH_SECONDS, self._flush)
 
     def _flush(self) -> None:
         self._flush_pending = False

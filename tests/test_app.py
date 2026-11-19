@@ -350,15 +350,21 @@ async def test_commands_run_in_order(config: Config, workspace: Path) -> None:
 async def test_streaming_is_coalesced(
     config: Config, workspace: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Token-sized chunks are batched into far fewer markdown renders, losing nothing."""
+    """Token-sized chunks are batched into far fewer markdown renders, losing nothing.
+
+    Each render is made artificially slow (as on a slow terminal / SSH link), so the
+    amount of batching doesn't depend on how fast the CI machine happens to be:
+    per-chunk rendering would need 1000 renders, a coalescing stream needs a few dozen.
+    """
     renders: list[str] = []
     original = AgentMessage.append
 
-    def counting_append(self: AgentMessage, markdown: str):
+    async def slow_counting_append(self: AgentMessage, markdown: str) -> None:
         renders.append(markdown)
-        return original(self, markdown)
+        await asyncio.sleep(0.02)
+        await original(self, markdown)
 
-    monkeypatch.setattr(AgentMessage, "append", counting_append)
+    monkeypatch.setattr(AgentMessage, "append", slow_counting_append)
     n = 1000
     app = make_app(config, workspace)
     async with app.run_test(size=(120, 40)) as pilot:
@@ -369,7 +375,7 @@ async def test_streaming_is_coalesced(
         expected = "".join(f"w{i} " + ("\n\n" if i % 50 == 49 else "") for i in range(n))
         assert msg.raw == expected
         assert "".join(renders) == expected  # every fragment rendered exactly once
-        assert len(renders) < n // 4, f"{len(renders)} renders for {n} chunks"
+        assert len(renders) < n // 10, f"{len(renders)} renders for {n} chunks"
         assert msg.source == expected
         assert app.transcript.is_anchored
 
@@ -382,6 +388,7 @@ async def test_thoughts_are_coalesced(config: Config, workspace: Path) -> None:
         await app.mount_entry(block)
         for word in ("first line\n", "more ", "words"):
             block.add_chunk(word)
-        await pilot.pause()
+        assert block.title == "thinking…"  # batched: nothing rendered synchronously
+        await wait_for(pilot, lambda: "first line" in block.title, timeout=2)
         assert block.raw == "first line\nmore words"
-        assert "first line" in block.title
+        assert not block._flush_pending  # pyright: ignore[reportPrivateUsage]
