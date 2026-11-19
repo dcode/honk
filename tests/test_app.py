@@ -392,3 +392,40 @@ async def test_thoughts_are_coalesced(config: Config, workspace: Path) -> None:
         await wait_for(pilot, lambda: "first line" in block.title, timeout=2)
         assert block.raw == "first line\nmore words"
         assert not block._flush_pending  # pyright: ignore[reportPrivateUsage]
+
+
+async def test_finish_waits_for_in_flight_render(
+    config: Config, workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """finish() must not return until everything is rendered, even mid-render (regression:
+    Textual's MarkdownStream.stop() cancelled the render task and could return early)."""
+    original = AgentMessage.append
+    in_flight = 0
+    overlapped = False
+
+    async def slow_append(self: AgentMessage, markdown: str) -> None:
+        nonlocal in_flight, overlapped
+        in_flight += 1
+        overlapped |= in_flight > 1
+        try:
+            await asyncio.sleep(0.05)
+            await original(self, markdown)
+        finally:
+            in_flight -= 1
+
+    monkeypatch.setattr(AgentMessage, "append", slow_append)
+    app = make_app(config, workspace)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await wait_for(pilot, lambda: app.ready)
+        msg = AgentMessage()
+        await app.mount_entry(msg)
+        await msg.add_chunk("first ")
+        await asyncio.sleep(0.01)  # first render is now in flight
+        for word in ("second ", "third ", "fourth"):
+            await msg.add_chunk(word)
+        await msg.finish()
+        assert msg.source == "first second third fourth"
+        assert not overlapped, "two renders ran concurrently"
+        await msg.finish()  # idempotent
+        await msg.add_chunk("")  # empty chunks are ignored
+        assert msg.source == msg.raw

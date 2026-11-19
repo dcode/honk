@@ -154,7 +154,8 @@ class HonkApp(App[None]):
             parts.append(f"ctx {fmt_tokens(used)}/{fmt_tokens(size)}")
         if self.session_title:
             parts.append(self.session_title)
-        self.query_one("#status-bar", Static).update(" · ".join(parts))
+        if found := self.query("#status-bar"):  # absent during teardown
+            found.first(Static).update(" · ".join(parts))
 
     def _render_context_bar(self) -> None:
         if not (found := self.query("#context-bar")):
@@ -280,8 +281,8 @@ class HonkApp(App[None]):
             if resp.usage:
                 self.usage = (resp.usage.total_tokens, self.usage[1] if self.usage else 0)
         finally:
+            await self._end_message()  # finish rendering before reporting the turn done
             self.busy = False
-            await self._end_message()
             self.refresh_status()
 
     async def _end_message(self) -> None:

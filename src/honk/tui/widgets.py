@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import difflib
 import json
 from typing import TYPE_CHECKING, Any, ClassVar
@@ -24,7 +25,6 @@ if TYPE_CHECKING:
         ToolCallProgress,
         ToolCallStart,
     )
-    from textual.widgets.markdown import MarkdownStream
 
     type ToolContent = ContentToolCallContent | FileEditToolCallContent | TerminalToolCallContent
 
@@ -64,30 +64,46 @@ class SystemNotice(Static):
 
 
 class AgentMessage(Markdown):
-    """Streaming markdown.
+    """Streaming markdown with coalesced rendering.
 
-    Chunks go through a :class:`MarkdownStream`, which coalesces whatever arrives
-    while the previous render is still in flight. Appending per chunk instead
-    re-parses and rebuilds blocks for every token and floods the message queue,
-    freezing input and timers for seconds on long replies.
+    Chunks are buffered and rendered by a single background loop that appends
+    everything that accumulated while the previous render was in flight, so the
+    number of renders tracks the screen, not the chunk rate. Appending per chunk
+    re-parses and rebuilds blocks for every token and froze the UI for seconds on
+    long replies.
+
+    We deliberately don't use Textual's ``MarkdownStream``: its ``stop()`` cancels
+    the render task, and a render that is in flight at that moment keeps running
+    detached while the final flush starts a second, overlapping ``append`` -- so
+    ``stop()`` can return before the text is complete. Here appends are strictly
+    sequential and :meth:`finish` simply waits for the loop to drain.
     """
 
     def __init__(self) -> None:
         super().__init__("", classes="agent-message")
         self.raw = ""
-        self._stream: MarkdownStream | None = None
+        self._pending: list[str] = []
+        self._renderer: asyncio.Task[None] | None = None
 
     async def add_chunk(self, text: str) -> None:
+        if not text:
+            return
         self.raw += text
-        if self._stream is None:
-            self._stream = Markdown.get_stream(self)
-        await self._stream.write(text)
+        self._pending.append(text)
+        if self._renderer is None or self._renderer.done():
+            self._renderer = asyncio.create_task(self._render_pending())
+
+    async def _render_pending(self) -> None:
+        while self._pending and self.is_attached:
+            batch = "".join(self._pending)
+            self._pending.clear()
+            await self.append(batch)
 
     async def finish(self) -> None:
-        """Flush pending fragments and stop the background renderer."""
-        if self._stream is not None:
-            stream, self._stream = self._stream, None
-            await stream.stop()
+        """Wait until every chunk received so far has been rendered."""
+        if self._renderer is not None:
+            await self._renderer
+            self._renderer = None
 
 
 class ThoughtBlock(Collapsible):

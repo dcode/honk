@@ -34,10 +34,14 @@ config.py:      pydantic models loaded from TOML
   handler freezes typing until the agent answers. Prompts and slash commands therefore run
   in workers (`run_prompt`, `run_command`); commands are serialized with a lock so they
   execute in submission order.
-- **Render cost scales with screen refreshes, not chunk count.** Agent text streams through
-  Textual's `MarkdownStream`, which coalesces fragments that arrive while a render is in
-  flight (one `Markdown.append` per chunk made a 2,000-chunk reply take ~13 s to appear).
-  Thought blocks re-render at most once per refresh, and the transcript uses
+- **Render cost scales with screen refreshes, not chunk count.** `AgentMessage` buffers
+  chunks and a single background loop appends whatever accumulated while the previous render
+  was in flight (one `Markdown.append` per chunk made a 2,000-chunk reply take ~13 s to
+  appear). Appends are strictly sequential and `finish()` waits for the loop to drain. We
+  don't use Textual's `MarkdownStream`: its `stop()` cancels the render task, leaving an
+  in-flight render running detached next to the final flush, so it can return before the
+  text is complete (seen as truncated replies on Windows CI). Thought blocks re-render at
+  most every 50 ms, and the transcript uses
   `anchor()` instead of a `scroll_end()` per chunk. The update consumer also yields to the
   event loop every ~12 ms during a burst so input and repaints keep running.
 - **Permissions**: auto-approve by tool kind (config), "allow always" remembered per
