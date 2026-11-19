@@ -5,6 +5,12 @@
 
 ## Where I left off
 
+- _2026-11-19_ — Fixed UI freezes. Slash commands (`/new`, `/model`, `/load`…) awaited the
+  agent inside the input handler, blocking keystrokes for as long as the agent took (~2 s in
+  tests; seconds with goose's `session/new`). They now run in a serialized worker. Streaming
+  is coalesced via `MarkdownStream`: a 2,000-chunk reply now finishes rendering in ~0.7 s
+  instead of ~13 s. Regression tests in `tests/test_app.py`. Still worth confirming against
+  real goose over SSH, where repaint costs are higher.
 - _2026-11-15_ — Adversarial security review completed (Issue #1). Reached final consensus
   on a 4-tier security hardening plan addressing prompt injection, client endpoint gates,
   dangerous environment variables, and git metadata protection.
@@ -166,6 +172,10 @@ flowchart TD
 
 ## Later / maybe
 
+- [ ] Evaluate [rustual](https://github.com/awareness10/rustual) (Rust-backed Textual
+      drop-in) if rendering is still a bottleneck. Not needed for the 2026-11-19 freezes:
+      those were blocking awaits and per-chunk re-renders, not GIL contention. It would also
+      need vetting as a new dependency for locked-down machines.
 - [ ] Optional tiny VS Code companion extension (selection, diagnostics, live active file)
       — only if the extension-free approach proves too limiting
 - [ ] Multiple agents / switch agent at runtime

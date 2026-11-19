@@ -8,6 +8,7 @@ Run as: ``python tests/fake_agent.py``. Behaviour is keyed off the prompt text:
 * ``write <path>``     -> writes "hello" to <path> via client fs/write_text_file
 * ``read <path>``      -> reads <path> via fs/read_text_file and echoes it
 * ``term <cmd...>``    -> runs a command through the client terminal API
+* ``stream <n>``       -> streams n tiny chunks back-to-back
 * ``slow``             -> waits until cancelled
 * ``fail``             -> raises an internal error
 """
@@ -150,6 +151,8 @@ class FakeAgent:
     ) -> SetSessionConfigOptionResponse:
         if config_id != "model":
             raise RequestError.invalid_params({"configId": config_id})
+        if value == "slow":  # like goose reconfiguring a provider: takes a while
+            await asyncio.sleep(1.0)
         self.model = str(value)
         return SetSessionConfigOptionResponse(config_options=self._options())
 
@@ -163,7 +166,9 @@ class FakeAgent:
             sid, AgentMessageChunk(session_update="agent_message_chunk", content=text(t))
         )
 
-    async def prompt(self, session_id: str, prompt: list[Any], **_: Any) -> PromptResponse:
+    async def prompt(  # noqa: PLR0912 - one branch per scripted behaviour
+        self, session_id: str, prompt: list[Any], **_: Any
+    ) -> PromptResponse:
         assert self.client
         c = self.client
         sid = session_id
@@ -258,6 +263,10 @@ class FakeAgent:
             out = await c.terminal_output(session_id=sid, terminal_id=t.terminal_id)
             await c.release_terminal(session_id=sid, terminal_id=t.terminal_id)
             await self.say(sid, f"exit={exit_.exit_code} out={out.output.strip()}")
+        elif cmd == "stream":
+            # Token-sized chunks as fast as possible, like a real model stream.
+            for i in range(int(rest)):
+                await self.say(sid, f"w{i} " + ("\n\n" if i % 50 == 49 else ""))
         elif cmd == "slow":
             await self.say(sid, "waiting")
             await ev.wait()

@@ -97,6 +97,8 @@ class HonkApp(App[None]):
         self._spin_idx = 0
         self._last_ctrl_c = 0.0
         self._shut_down = False
+        self._pending_commands = 0
+        self._command_lock = asyncio.Lock()
         if config.ui.theme:
             self.theme = config.ui.theme
 
@@ -116,6 +118,9 @@ class HonkApp(App[None]):
     async def on_mount(self) -> None:
         self.query_one("#spinner", Static).display = False
         self.query_one(PromptInput).focus()
+        # Stick to the bottom as content grows; released while the user scrolls up
+        # and re-engaged when they return to the bottom.
+        self.transcript.anchor()
         self.refresh_status()
         self.set_interval(0.1, self._tick_spinner)
         self.boot()
@@ -124,11 +129,7 @@ class HonkApp(App[None]):
             self.refresh_context()
 
     async def mount_entry(self, widget: Widget) -> None:
-        scroll = self.transcript
-        at_bottom = scroll.max_scroll_y - scroll.scroll_y <= 2
-        await scroll.mount(widget)
-        if at_bottom:
-            scroll.scroll_end(animate=False)
+        await self.transcript.mount(widget)
 
     async def notice(self, text: str | Text, severity: str = "info") -> None:
         await self.mount_entry(SystemNotice(text, severity=severity))
@@ -187,10 +188,12 @@ class HonkApp(App[None]):
         if self._shut_down or not (found := self.query("#spinner")):
             return  # timer can fire during teardown
         spinner = found.first(Static)
-        spinner.display = self.busy
-        if self.busy:
+        waiting = self.busy or self._pending_commands > 0
+        spinner.display = waiting
+        if waiting:
             self._spin_idx = (self._spin_idx + 1) % len(SPINNER)
-            spinner.update(f"{SPINNER[self._spin_idx]} working…  (esc to cancel)")
+            label = "working…  (esc to cancel)" if self.busy else "waiting for agent…"
+            spinner.update(f"{SPINNER[self._spin_idx]} {label}")
 
     # ================================================================ boot
     @work(exclusive=True, group="agent")
@@ -225,7 +228,11 @@ class HonkApp(App[None]):
     @on(PromptInput.Submitted)
     async def handle_submit(self, event: PromptInput.Submitted) -> None:
         value = event.value
-        if value.startswith("/") and await self.commands.dispatch(value):
+        if self.commands.handles(value):
+            # Commands may wait on the agent (session/new can take seconds while goose
+            # starts extensions). Never await that here: this handler runs on the app's
+            # message queue, which also delivers keystrokes, so the UI would freeze.
+            self.run_command(value)
             return
         if not self.ready:
             await self.notice("Agent is not connected yet.", "warning")
@@ -234,6 +241,17 @@ class HonkApp(App[None]):
             await self.notice("Agent is busy — press Esc to cancel the current turn.", "warning")
             return
         self.run_prompt(value)
+
+    @work(group="command")
+    async def run_command(self, line: str) -> None:
+        self._pending_commands += 1
+        try:
+            async with self._command_lock:  # run in submission order, one at a time
+                await self.commands.dispatch(line)
+        except Exception as exc:
+            await self.notice(f"/{line[1:].split(' ', maxsplit=1)[0]} failed: {exc}", "error")
+        finally:
+            self._pending_commands -= 1
 
     @work(exclusive=True, group="prompt")
     async def run_prompt(self, text: str) -> None:
@@ -249,7 +267,7 @@ class HonkApp(App[None]):
         if parts.mentions:
             names = ", ".join(m.raw for m in parts.mentions)
             await self.notice(f"📎 attached {names}")
-        self._end_message()
+        await self._end_message()
         self._plan = None
         self.busy = True
         try:
@@ -263,12 +281,13 @@ class HonkApp(App[None]):
                 self.usage = (resp.usage.total_tokens, self.usage[1] if self.usage else 0)
         finally:
             self.busy = False
-            self._end_message()
+            await self._end_message()
             self.refresh_status()
 
-    def _end_message(self) -> None:
-        self._message = None
-        self._thought = None
+    async def _end_message(self) -> None:
+        message, self._message, self._thought = self._message, None, None
+        if message is not None:
+            await message.finish()
 
     # ================================================================ ClientEvents
     async def on_session_update(self, session_id: str, update: SessionUpdate) -> None:  # noqa: PLR0912
@@ -282,7 +301,6 @@ class HonkApp(App[None]):
                     self._message = AgentMessage()
                     await self.mount_entry(self._message)
                 await self._message.add_chunk(text)
-                self.transcript.scroll_end(animate=False)
             case "agent_thought_chunk":
                 if not self.show_thoughts:
                     return
@@ -290,17 +308,17 @@ class HonkApp(App[None]):
                 if text is None:
                     return
                 if self._thought is None:
-                    self._message = None
+                    await self._end_message()
                     self._thought = ThoughtBlock()
                     await self.mount_entry(self._thought)
                 self._thought.add_chunk(text)
             case "user_message_chunk":
                 # Replayed history from session/load.
                 if text := getattr(update.content, "text", None):
-                    self._end_message()
+                    await self._end_message()
                     await self.mount_entry(UserMessage(text))
             case "tool_call":
-                self._end_message()
+                await self._end_message()
                 widget = ToolCallWidget(update)  # type: ignore[arg-type]
                 self._tools[widget.tool_call_id] = widget
                 await self.mount_entry(widget)
@@ -319,7 +337,7 @@ class HonkApp(App[None]):
                     await open_in_editor(self.term, Path(path), line)
             case "plan":
                 if self._plan is None:
-                    self._end_message()
+                    await self._end_message()
                     self._plan = PlanWidget()
                     await self.mount_entry(self._plan)
                 self._plan.set_entries(update.entries)  # type: ignore[union-attr]
@@ -385,9 +403,9 @@ class HonkApp(App[None]):
         self.notify("Press Ctrl+C again to quit", timeout=2)
 
     async def action_clear_transcript(self) -> None:
+        await self._end_message()
         await self.transcript.remove_children()
         self._tools.clear()
-        self._end_message()
         self._plan = None
 
     def action_toggle_thoughts(self) -> None:

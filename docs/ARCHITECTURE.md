@@ -29,6 +29,17 @@ config.py:      pydantic models loaded from TOML
   enqueues synchronously and a single consumer applies updates in order. After a prompt (or
   `session/load`) returns, `drain_updates()` waits for the queue to empty *and* a short quiet
   period, because agents can put the response on the wire before queued notifications.
+- **Never block the app's message queue on the agent.** Textual delivers keystrokes through
+  the same queue that runs message handlers, so an `await` on an agent request inside a
+  handler freezes typing until the agent answers. Prompts and slash commands therefore run
+  in workers (`run_prompt`, `run_command`); commands are serialized with a lock so they
+  execute in submission order.
+- **Render cost scales with screen refreshes, not chunk count.** Agent text streams through
+  Textual's `MarkdownStream`, which coalesces fragments that arrive while a render is in
+  flight (one `Markdown.append` per chunk made a 2,000-chunk reply take ~13 s to appear).
+  Thought blocks re-render at most once per refresh, and the transcript uses
+  `anchor()` instead of a `scroll_end()` per chunk. The update consumer also yields to the
+  event loop every ~12 ms during a burst so input and repaints keep running.
 - **Permissions**: auto-approve by tool kind (config), "allow always" remembered per
   `(kind, tool name)` for the session, `--yolo`/`/yolo` approves everything. We always pick
   `allow_once` when auto-approving so the agent never persists rules on our behalf.

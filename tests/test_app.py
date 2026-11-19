@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
+from textual import events
 from textual.widgets import Static
 
 from honk.config import Config, IdeConfig, PermissionsConfig, UiConfig
@@ -40,6 +41,17 @@ async def wait_for(pilot: Pilot[None], cond: Callable[[], bool], timeout: float 
     async with asyncio.timeout(timeout):
         while not cond():
             await pilot.pause(0.05)
+
+
+async def within(seconds: float, cond: Callable[[], bool]) -> bool:
+    """Poll *cond* without waiting for the app to go idle (unlike Pilot helpers)."""
+    try:
+        async with asyncio.timeout(seconds):
+            while not cond():  # noqa: ASYNC110 - polling widget state, no event to wait on
+                await asyncio.sleep(0.005)
+    except TimeoutError:
+        return False
+    return True
 
 
 async def submit(pilot: Pilot[None], text: str) -> None:
@@ -301,3 +313,75 @@ def test_fmt_tokens(n: int, s: str) -> None:
 def test_short_path() -> None:
     assert short_path(Path.home() / "x") == str(Path("~") / "x")
     assert short_path(Path("/opt/x")) == str(Path("/opt/x"))
+
+
+async def test_slow_command_does_not_block_typing(config: Config, workspace: Path) -> None:
+    """A slash command waiting on the agent must not stall keystrokes (regression)."""
+    app = make_app(config, workspace)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await wait_for(pilot, lambda: app.ready)
+        prompt = app.query_one(PromptInput)
+        prompt.text = "/model slow"
+        prompt.action_submit()  # don't use pilot.press: it waits for the app to go idle
+        await asyncio.sleep(0.1)
+        assert app._pending_commands == 1  # pyright: ignore[reportPrivateUsage]
+        app.post_message(events.Key("x", "x"))  # same path as the terminal driver
+        landed = await within(0.5, lambda: prompt.text == "x")
+        assert landed, "keystroke did not land while the command was running"
+        assert app._pending_commands == 1  # pyright: ignore[reportPrivateUsage]
+        await wait_for(pilot, lambda: "model → slow" in notices(app))
+        assert app._pending_commands == 0  # pyright: ignore[reportPrivateUsage]
+
+
+async def test_commands_run_in_order(config: Config, workspace: Path) -> None:
+    app = make_app(config, workspace)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await wait_for(pilot, lambda: app.ready)
+        prompt = app.query_one(PromptInput)
+        for line in ("/model slow", "/model large"):
+            prompt.text = line
+            prompt.action_submit()
+        await wait_for(pilot, lambda: "model → large" in notices(app))
+        out = notices(app)
+        assert out.index("model → slow") < out.index("model → large")
+        assert app.session.config_options[0].current_value == "large"
+
+
+async def test_streaming_is_coalesced(
+    config: Config, workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Token-sized chunks are batched into far fewer markdown renders, losing nothing."""
+    renders: list[str] = []
+    original = AgentMessage.append
+
+    def counting_append(self: AgentMessage, markdown: str):
+        renders.append(markdown)
+        return original(self, markdown)
+
+    monkeypatch.setattr(AgentMessage, "append", counting_append)
+    n = 1000
+    app = make_app(config, workspace)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await wait_for(pilot, lambda: app.ready)
+        await submit(pilot, f"stream {n}")
+        await wait_for(pilot, lambda: not app.busy and bool(app.query(AgentMessage)), 30)
+        msg = app.query_one(AgentMessage)
+        expected = "".join(f"w{i} " + ("\n\n" if i % 50 == 49 else "") for i in range(n))
+        assert msg.raw == expected
+        assert "".join(renders) == expected  # every fragment rendered exactly once
+        assert len(renders) < n // 4, f"{len(renders)} renders for {n} chunks"
+        assert msg.source == expected
+        assert app.transcript.is_anchored
+
+
+async def test_thoughts_are_coalesced(config: Config, workspace: Path) -> None:
+    app = make_app(config, workspace)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await wait_for(pilot, lambda: app.ready)
+        block = ThoughtBlock()
+        await app.mount_entry(block)
+        for word in ("first line\n", "more ", "words"):
+            block.add_chunk(word)
+        await pilot.pause()
+        assert block.raw == "first line\nmore words"
+        assert "first line" in block.title

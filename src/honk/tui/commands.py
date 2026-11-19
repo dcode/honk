@@ -54,18 +54,31 @@ class CommandRouter:
         ]:
             self.commands[name] = LocalCommand(name, usage, help_, fn)
 
+    @staticmethod
+    def _split(line: str) -> list[str]:
+        try:
+            return shlex.split(line[1:])
+        except ValueError:
+            return line[1:].split()
+
+    def handles(self, line: str) -> bool:
+        """Whether *line* is ours to run (a local or unknown command), decided synchronously.
+
+        False means it should go to the agent as prompt text: either not a command at all,
+        or a command the agent advertised.
+        """
+        if not line.startswith("/") or not (argv := self._split(line)):
+            return False
+        name = argv[0].lower()
+        return name in self.commands or not any(c.name == name for c in self.app.available_commands)
+
     async def dispatch(self, line: str) -> bool:
         """Run a local command. Returns False if the line should go to the agent."""
-        try:
-            argv = shlex.split(line[1:])
-        except ValueError:
-            argv = line[1:].split()
-        if not argv:
+        if not self.handles(line):
             return False
+        argv = self._split(line)
         name, args = argv[0].lower(), argv[1:]
         if (cmd := self.commands.get(name)) is None:
-            if any(c.name == name for c in self.app.available_commands):
-                return False
             await self.say(f"Unknown command /{name}. Try /help.", "warning")
             return True
         await cmd.handler(args)

@@ -56,6 +56,10 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
+# Cooperative scheduling for the session/update consumer (see _pump_updates).
+UPDATE_SLICE_SECONDS = 0.012
+UPDATE_YIELD_SECONDS = 0.004
+
 type SessionUpdate = (
     UserMessageChunk
     | AgentMessageChunk
@@ -156,7 +160,11 @@ class HonkClient:
             self._pump_task = asyncio.create_task(self._pump_updates())
 
     async def _pump_updates(self) -> None:
+        loop = asyncio.get_running_loop()
+        slice_start = loop.time()
         while True:
+            if self._updates.empty():
+                slice_start = loop.time()  # we're about to idle; start a fresh budget
             session_id, update = await self._updates.get()
             try:
                 await self.events.on_session_update(session_id, update)
@@ -164,6 +172,11 @@ class HonkClient:
                 log.exception("session/update handler failed for %s", update.session_update)
             finally:
                 self._updates.task_done()
+            # A burst of updates would otherwise run back-to-back and starve the UI's
+            # input, timers and repaints. Give the loop a real turn every frame budget.
+            if loop.time() - slice_start >= UPDATE_SLICE_SECONDS:
+                await asyncio.sleep(UPDATE_YIELD_SECONDS)
+                slice_start = loop.time()
 
     async def drain_updates(self, settle: float = 0.05) -> None:
         """Wait until queued updates are applied and the stream has gone quiet.

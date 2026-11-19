@@ -24,6 +24,7 @@ if TYPE_CHECKING:
         ToolCallProgress,
         ToolCallStart,
     )
+    from textual.widgets.markdown import MarkdownStream
 
     type ToolContent = ContentToolCallContent | FileEditToolCallContent | TerminalToolCallContent
 
@@ -62,25 +63,48 @@ class SystemNotice(Static):
 
 
 class AgentMessage(Markdown):
-    """Streaming markdown; chunks are appended as they arrive."""
+    """Streaming markdown.
+
+    Chunks go through a :class:`MarkdownStream`, which coalesces whatever arrives
+    while the previous render is still in flight. Appending per chunk instead
+    re-parses and rebuilds blocks for every token and floods the message queue,
+    freezing input and timers for seconds on long replies.
+    """
 
     def __init__(self) -> None:
         super().__init__("", classes="agent-message")
         self.raw = ""
+        self._stream: MarkdownStream | None = None
 
     async def add_chunk(self, text: str) -> None:
         self.raw += text
-        await self.append(text)
+        if self._stream is None:
+            self._stream = Markdown.get_stream(self)
+        await self._stream.write(text)
+
+    async def finish(self) -> None:
+        """Flush pending fragments and stop the background renderer."""
+        if self._stream is not None:
+            stream, self._stream = self._stream, None
+            await stream.stop()
 
 
 class ThoughtBlock(Collapsible):
     def __init__(self, *, collapsed: bool = True) -> None:
         self._body = Static("", classes="thought-body")
         self.raw = ""
+        self._flush_pending = False
         super().__init__(self._body, title="thinking…", collapsed=collapsed, classes="thought")
 
     def add_chunk(self, text: str) -> None:
         self.raw += text
+        # Re-render at most once per frame, however many chunks arrive in between.
+        if not self._flush_pending:
+            self._flush_pending = True
+            self.call_after_refresh(self._flush)
+
+    def _flush(self) -> None:
+        self._flush_pending = False
         self._body.update(Text(self.raw, style="italic dim"))
         first = self.raw.strip().splitlines()[0] if self.raw.strip() else "thinking…"
         self.title = f"💭 {first[:80]}"
