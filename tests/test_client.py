@@ -21,15 +21,20 @@ OPTS = [
 ]
 
 
+W = Path("/w").resolve()  # resolved: on Windows this gains a drive letter
+
+
 def tc(
     kind: str = "edit", title: str = "t", name: str | None = "tool", paths: list[str] | None = None
 ) -> ToolCallUpdate:
-    locations = [ToolCallLocation(path=p) for p in (paths if paths is not None else ["/w/a.py"])]
+    locations = [
+        ToolCallLocation(path=p) for p in (paths if paths is not None else [str(W / "a.py")])
+    ]
     return ToolCallUpdate(tool_call_id="1", kind=kind, title=title, name=name, locations=locations)  # type: ignore[arg-type]
 
 
 def policy(**kw: object) -> PermissionPolicy:
-    return PermissionPolicy(auto_kinds=frozenset(kw.pop("auto", set())), cwd=Path("/w"), **kw)  # type: ignore[arg-type]
+    return PermissionPolicy(auto_kinds=frozenset(kw.pop("auto", set())), cwd=W, **kw)  # type: ignore[arg-type]
 
 
 def test_policy_auto_kinds_answer_allow_once() -> None:
@@ -79,7 +84,7 @@ def test_always_notes() -> None:
     assert "Turn" in note
     edit_note = p.always_note(tc())
     assert edit_note is not None
-    assert "edit:tool in /w" in edit_note
+    assert f"edit:tool in {W}" in edit_note
     other = p.always_note(tc("fetch", name="web", paths=[]))
     assert other is not None
     assert "this session" in other
