@@ -51,6 +51,7 @@ class CommandRouter:
             ("load", "/load session-id", "Resume a previous agent session", self.cmd_load),
             ("yolo", "/yolo", "Toggle auto-approve of every tool call", self.cmd_yolo),
             ("log", "/log", "Show the agent stderr log path", self.cmd_log),
+            ("app", "/app [n]", "List interactive MCP Apps from tool results", self.cmd_app),
         ]:
             self.commands[name] = LocalCommand(name, usage, help_, fn)
 
@@ -116,6 +117,7 @@ class CommandRouter:
             return
         await self.app.action_clear_transcript()
         sid = await self.app.session.new_session()
+        self.app.apps.clear()
         self.app.session_title = None
         self.app.usage = None
         self.app.refresh_status()
@@ -212,6 +214,8 @@ class CommandRouter:
             t.append("\nmodified:", style="bold")
             for p in snap.modified:
                 t.append(f"\n    {p}")
+        t.append("\nmcp apps seen: ", style="bold")
+        t.append(str(len(app.apps)) + (" (/app to list)" if app.apps else ""))
         for note in term.notes:
             t.append(f"\nnote: {note}", style="dim")
         await self.say(t)
@@ -238,6 +242,7 @@ class CommandRouter:
             await self.say("This agent does not support loading sessions.", "warning")
             return
         await self.app.action_clear_transcript()
+        self.app.apps.clear()  # the replay re-announces the session's apps
         try:
             await self.app.session.load_session(args[0])
         except Exception as exc:
@@ -252,6 +257,34 @@ class CommandRouter:
         self.app.refresh_status()
         state = "ON — every tool call is auto-approved" if policy.yolo else "off"
         await self.say(f"yolo {state}", "warning" if policy.yolo else "info")
+
+    async def cmd_app(self, args: list[str]) -> None:
+        apps = self.app.apps
+        if not apps:
+            await self.say(
+                "No interactive MCP Apps yet. They appear when a tool's result includes an app "
+                "UI (marked 🧩 in the transcript)."
+            )
+            return
+        if not args:
+            table = Table(title="MCP Apps this session", box=None)
+            table.add_column("#", style="bold cyan", justify="right")
+            table.add_column("tool")
+            table.add_column("extension")
+            table.add_column("resource", style="dim")
+            for i, a in enumerate(apps, start=1):
+                table.add_row(str(i), a.label, a.extension_name, a.resource_uri)
+            await self.show(table)
+            return
+        if not args[0].isdigit() or not 1 <= int(args[0]) <= len(apps):
+            await self.say(f"Usage: /app [n] with n from 1 to {len(apps)}", "warning")
+            return
+        a = apps[int(args[0]) - 1]
+        await self.say(
+            f"🧩 {a.label} ({a.extension_name}, {a.resource_uri}): opening apps needs the "
+            "browser bridge, which isn't available yet. The tool's text output is shown above.",
+            "warning",
+        )
 
     async def cmd_log(self, _: list[str]) -> None:
         await self.say(f"agent stderr: {self.app.session.stderr_log}")

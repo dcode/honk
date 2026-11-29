@@ -49,6 +49,12 @@ Screen {
     overflow-y: auto;
 }
 
+.tool-app {
+    margin: 0 0 0 3;
+    color: $accent;
+    text-style: bold;
+}
+
 .tool-call.failed .tool-header {
     color: $error;
 }

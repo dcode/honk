@@ -10,6 +10,7 @@ import pytest
 from acp import RequestError
 from acp.schema import TextContentBlock
 
+from honk.agent.apps import parse_mcp_app
 from honk.agent.session import AgentSession, AgentStartError, resolve_command
 from honk.config import AgentConfig, Config
 
@@ -153,3 +154,13 @@ async def test_unstarted_session_guards(
     with pytest.raises(RuntimeError):
         await s.load_session("x")
     await s.cancel()  # no-op
+
+
+async def test_mcp_app_metadata_survives_the_wire(
+    session: AgentSession, events: RecordingEvents
+) -> None:
+    """goose's ``_meta.goose.mcpApp`` reaches the client intact through a real subprocess."""
+    await session.prompt(t("app"))
+    updates = [u for u in events.updates if u.session_update == "tool_call_update"]
+    apps = [parse_mcp_app(u.field_meta, tool_call_id=u.tool_call_id) for u in updates]
+    assert [a.resource_uri if a else None for a in apps] == ["ui://weather/forecast", None]

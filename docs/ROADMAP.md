@@ -5,6 +5,11 @@
 
 ## Where I left off
 
+- _2026-11-29_ — MCP Apps (tracking #16). Phase 1 (#17) on branch `feat/17-mcp-apps-detection`:
+  honk detects Goose's `tool_call_update._meta.goose.mcpApp`, marks the tool call
+  "🧩 interactive app available", and adds `/app` (list; opening explains it isn't supported yet)
+  plus an app count in `/context`. The metadata location comes from Goose's source (`c546eaa`);
+  still spot-check it against a real `goose acp`. Phase 2 (#18, browser bridge) is blocked by #11.
 - _2026-11-19_ — Fixed UI freezes. Slash commands (`/new`, `/model`, `/load`…) awaited the
   agent inside the input handler, blocking keystrokes for as long as the agent took (~2 s in
   tests; seconds with goose's `session/new`). They now run in a serialized worker. Streaming
@@ -110,6 +115,8 @@ flowchart TD
 
 ## Next up
 
+- [ ] **MCP Apps** (#16): ~~phase 1 detection + `/app` (#17)~~ → phase 2 browser bridge (#18,
+      blocked by #11)
 - [ ] **Autocomplete** in the prompt for `/commands` and `@paths` (Textual suggester or popup)
 - [ ] **Auth**: handle `auth_methods` / `auth_required` on `session/new` (call `authenticate`)
 - [ ] **Session picker**: `session/list` (if supported) for `/load` without knowing the id

@@ -330,7 +330,8 @@ async def test_slow_command_does_not_block_typing(config: Config, workspace: Pat
         assert landed, "keystroke did not land while the command was running"
         assert app._pending_commands == 1  # pyright: ignore[reportPrivateUsage]
         await wait_for(pilot, lambda: "model → slow" in notices(app))
-        assert app._pending_commands == 0  # pyright: ignore[reportPrivateUsage]
+        # The notice is mounted inside the command, just before the counter drops.
+        await wait_for(pilot, lambda: app._pending_commands == 0)  # pyright: ignore[reportPrivateUsage]
 
 
 async def test_commands_run_in_order(config: Config, workspace: Path) -> None:
@@ -429,3 +430,44 @@ async def test_finish_waits_for_in_flight_render(
         await msg.finish()  # idempotent
         await msg.add_chunk("")  # empty chunks are ignored
         assert msg.source == msg.raw
+
+
+async def test_mcp_app_detection_and_app_command(config: Config, workspace: Path) -> None:
+    app = make_app(config, workspace)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await wait_for(pilot, lambda: app.ready)
+        await submit(pilot, "/app")
+        await wait_for(pilot, lambda: "No interactive MCP Apps yet" in notices(app))
+
+        await submit(pilot, "app")
+        await wait_for(pilot, lambda: not app.busy and bool(app.query(AgentMessage)))
+        tools = {w.tool_call_id: w for w in app.query(ToolCallWidget)}
+        good, bad = tools["app-1"], tools["app-bad"]
+        assert good.mcp_app is not None
+        assert good.mcp_app.extension_name == "weather"
+        marker = good.query_one(".tool-app", Static)
+        assert marker.display
+        assert "interactive app available: Render forecast" in str(marker.render())
+        assert bad.mcp_app is None  # malformed metadata ignored, call still rendered
+        assert not bad.query_one(".tool-app", Static).display
+        assert bad.query_one(".tool-body", Static).display
+        assert [a.tool_call_id for a in app.apps] == ["app-1"]
+
+        await submit(pilot, "/app")
+        await pilot.pause()
+        await submit(pilot, "/app 1")
+        await wait_for(pilot, lambda: "browser bridge" in notices(app))
+        await submit(pilot, "/app 9")
+        await wait_for(pilot, lambda: "Usage: /app [n]" in notices(app))
+        await submit(pilot, "/context")
+        await wait_for(pilot, lambda: "mcp apps seen: 1" in notices(app))
+
+        await submit(pilot, "/new")
+        await wait_for(pilot, lambda: "New session" in notices(app))
+        assert app.apps == []
+
+        # session/load replays tool results, including their app metadata.
+        await submit(pilot, "/load old-1")
+        await wait_for(pilot, lambda: "Loaded session old-1" in notices(app))
+        assert [a.tool_call_id for a in app.apps] == ["old-app"]
+        assert app.query_one(ToolCallWidget).mcp_app is not None

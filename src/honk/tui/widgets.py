@@ -26,6 +26,8 @@ if TYPE_CHECKING:
         ToolCallStart,
     )
 
+    from honk.agent.apps import McpApp
+
     type ToolContent = ContentToolCallContent | FileEditToolCallContent | TerminalToolCallContent
 
 STATUS_ICON = {
@@ -170,8 +172,11 @@ class ToolCallWidget(Vertical):
         self.locations: list[tuple[str, int | None]] = []
         self.terminal_ids: list[str] = []
         self.raw_input: Any = start.raw_input
+        self.mcp_app: McpApp | None = None
+        # (not `app`: that's Textual's Widget.app)
         self._header = Static(classes="tool-header")
         self._body = Static(classes="tool-body")
+        self._app_line = Static(classes="tool-app")
         self._contents: list[ToolContent] = list(start.content or [])
         self._set_locations(start.locations)
         self.set_reactive(ToolCallWidget.status, start.status or "pending")
@@ -179,6 +184,7 @@ class ToolCallWidget(Vertical):
     def compose(self):  # noqa: ANN201
         yield self._header
         yield self._body
+        yield self._app_line
 
     def on_mount(self) -> None:
         self._refresh()
@@ -240,6 +246,15 @@ class ToolCallWidget(Vertical):
             parts.append(Text(preview[:300], style="dim italic"))
         self._body.update(Group(*parts) if parts else "")
         self._body.display = bool(parts)
+        if self.mcp_app is not None:
+            self._app_line.update(
+                Text(f"🧩 interactive app available: {self.mcp_app.label} (/app)")
+            )
+        self._app_line.display = self.mcp_app is not None
+
+    def set_mcp_app(self, app: McpApp) -> None:
+        self.mcp_app = app
+        self._refresh()
 
 
 class PlanWidget(Static):
