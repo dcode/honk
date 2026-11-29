@@ -220,6 +220,17 @@ class HonkClient:
         )
 
     # --------------------------------------------------------------- fs/*
+    def _require(self, capability: str, method: str) -> None:
+        """Reject a client method honk doesn't offer (``[client]``, #8).
+
+        Enforced here, not just advertised at ``initialize``: an agent that ignores
+        the advertisement still gets ``method_not_found``.
+        """
+        cfg = self.config.client
+        allowed = {"fs_read": cfg.fs_read, "fs_write": cfg.fs_write, "terminal": cfg.terminal}
+        if not allowed[capability]:
+            raise RequestError.method_not_found(method)
+
     def _check_path(self, raw: str) -> Path:
         path = Path(raw)
         if not path.is_absolute():
@@ -241,6 +252,7 @@ class HonkClient:
         limit: int | None = None,
         **_: Any,
     ) -> ReadTextFileResponse:
+        self._require("fs_read", "fs/read_text_file")
         resolved = self._check_path(path)
         try:
             text = resolved.read_text(encoding="utf-8", errors="replace")
@@ -262,6 +274,7 @@ class HonkClient:
         content: str,
         **_: Any,
     ) -> WriteTextFileResponse:
+        self._require("fs_write", "fs/write_text_file")
         resolved = self._check_path(path)
         try:
             resolved.parent.mkdir(parents=True, exist_ok=True)
@@ -282,6 +295,7 @@ class HonkClient:
         output_byte_limit: int | None = None,
         **_: Any,
     ) -> CreateTerminalResponse:
+        self._require("terminal", "terminal/create")
         workdir = self._check_path(cwd) if cwd else self.workspace
         try:
             term = await self.terminals.create(
@@ -306,6 +320,7 @@ class HonkClient:
         terminal_id: str,
         **_: Any,
     ) -> TerminalOutputResponse:
+        self._require("terminal", "terminal/output")
         self._term(terminal_id)
         term = self.terminals.get(terminal_id)
         status = None
@@ -321,6 +336,7 @@ class HonkClient:
         terminal_id: str,
         **_: Any,
     ) -> WaitForTerminalExitResponse:
+        self._require("terminal", "terminal/wait_for_exit")
         self._term(terminal_id)
         term = await self.terminals.wait(terminal_id)
         return WaitForTerminalExitResponse(exit_code=term.exit_code)
@@ -331,6 +347,7 @@ class HonkClient:
         terminal_id: str,
         **_: Any,
     ) -> KillTerminalResponse:
+        self._require("terminal", "terminal/kill")
         self._term(terminal_id)
         await self.terminals.kill(terminal_id)
         return KillTerminalResponse()
@@ -341,6 +358,7 @@ class HonkClient:
         terminal_id: str,
         **_: Any,
     ) -> ReleaseTerminalResponse:
+        self._require("terminal", "terminal/release")
         try:
             await self.terminals.release(terminal_id)
         except TerminalError:

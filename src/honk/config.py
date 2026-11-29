@@ -59,6 +59,27 @@ class FsConfig(_Section):
     """Allow the agent to read/write files outside the session cwd via the client fs API."""
 
 
+class ClientConfig(_Section):
+    """Which client-side ACP capabilities honk offers the agent (#8, ADR-0001).
+
+    honk enforces these in its own handlers regardless of what the agent does with
+    the advertisement, so they hold even against an agent that ignores it.
+    """
+
+    fs: Literal["read-write", "read-only", "off"] = "read-write"
+    """Client filesystem API: ``fs/read_text_file`` and ``fs/write_text_file``."""
+    terminal: bool = True
+    """Client terminal API: all ``terminal/*`` methods."""
+
+    @property
+    def fs_read(self) -> bool:
+        return self.fs != "off"
+
+    @property
+    def fs_write(self) -> bool:
+        return self.fs == "read-write"
+
+
 class IdeConfig(_Section):
     mode: Literal["auto", "vscode", "off"] = "auto"
     attach_active_editor: bool = True
@@ -82,6 +103,7 @@ class Config(_Section):
     agent: AgentConfig = AgentConfig()
     permissions: PermissionsConfig = PermissionsConfig()
     fs: FsConfig = FsConfig()
+    client: ClientConfig = ClientConfig()
     ide: IdeConfig = IdeConfig()
     ui: UiConfig = UiConfig()
 
@@ -125,6 +147,14 @@ yolo = false
 
 [fs]
 allow_outside_workspace = false
+
+[client]
+# What honk lets the agent do on this machine through ACP. Enforced by honk
+# itself, not just advertised. For an agent running in a container, VM or on
+# another host, honk is its only way onto this machine, so consider:
+#   fs = "read-only"   and   terminal = false
+fs = "read-write"          # read-write | read-only | off
+terminal = true
 
 [ide]
 mode = "auto"               # auto | vscode | off

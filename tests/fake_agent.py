@@ -9,6 +9,7 @@ Run as: ``python tests/fake_agent.py``. Behaviour is keyed off the prompt text:
 * ``read <path>``      -> reads <path> via fs/read_text_file and echoes it
 * ``term <cmd...>``    -> runs a command through the client terminal API
 * ``stream <n>``       -> streams n tiny chunks back-to-back
+* ``caps``             -> reports the client capabilities honk advertised
 * ``app``              -> a tool call whose result advertises an MCP App (goose
                           ``_meta.goose.mcpApp``), plus one with malformed app metadata
 * ``slow``             -> waits until cancelled
@@ -69,11 +70,15 @@ class FakeAgent:
         self.client: Client | None = None
         self.cancelled: dict[str, asyncio.Event] = {}
         self.model = "small"
+        self.client_caps: Any = None
 
     def on_connect(self, conn: Client) -> None:
         self.client = conn
 
-    async def initialize(self, protocol_version: int, **_: Any) -> InitializeResponse:
+    async def initialize(
+        self, protocol_version: int, client_capabilities: Any = None, **_: Any
+    ) -> InitializeResponse:
+        self.client_caps = client_capabilities
         return InitializeResponse(
             protocol_version=min(protocol_version, PROTOCOL_VERSION),
             agent_capabilities=AgentCapabilities(
@@ -303,6 +308,15 @@ class FakeAgent:
             out = await c.terminal_output(session_id=sid, terminal_id=t.terminal_id)
             await c.release_terminal(session_id=sid, terminal_id=t.terminal_id)
             await self.say(sid, f"exit={exit_.exit_code} out={out.output.strip()}")
+        elif cmd == "caps":
+            caps = self.client_caps
+            fs = getattr(caps, "fs", None)
+            await self.say(
+                sid,
+                f"read={getattr(fs, 'read_text_file', None)} "
+                f"write={getattr(fs, 'write_text_file', None)} "
+                f"terminal={getattr(caps, 'terminal', None)}",
+            )
         elif cmd == "app":
             await self.emit_app_call(sid, "app-1", "ui://weather/forecast")
             # Malformed: not a ui:// resource. Must be ignored, not crash the client.
