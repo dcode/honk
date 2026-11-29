@@ -5,7 +5,10 @@
 
 ## Where I left off
 
-- _2026-11-29_ — MCP Apps (tracking #16). Phase 1 (#17) on branch `feat/17-mcp-apps-detection`:
+- _2026-11-29_ — Working the #11 chain in dependency order: #8 → #6 → #10 → #11, one PR each.
+  #8 adds `[client] fs`/`terminal`, advertised at `initialize` and enforced in the handlers.
+  Started `docs/adr/` (ADR-0001: Client RPCs are an authorization boundary) and `GLOSSARY.md`.
+- _2026-11-29_ — MCP Apps (tracking #16). Phase 1 (#17) merged in dcode/honk#19:
   honk detects Goose's `tool_call_update._meta.goose.mcpApp`, marks the tool call
   "🧩 interactive app available", and adds `/app` (list; opening explains it isn't supported yet)
   plus an app count in `/context`. The metadata location comes from Goose's source (`c546eaa`);
@@ -66,7 +69,7 @@ flowchart TD
 - [ ] **VULN-05**: Remove `fetch` from default `auto_approve` list in config and example template
 
 ### Tier 2: Core Boundaries & Enforcements
-- [ ] **Capability toggles**: Add `[client] fs = "read-write" | "read-only" | "off"` and `terminal = true | false`; reject disabled capabilities with `method_not_found`
+- [x] **Capability toggles** (#8): Add `[client] fs = "read-write" | "read-only" | "off"` and `terminal = true | false`; reject disabled capabilities with `method_not_found`
 - [ ] **VULN-01**: Honk-side confirmation for `fs/write_text_file` and `terminal/create`; skip only on exact match with user-approved tool call; reject when no turn is active
 - [ ] **VULN-02**: Drop `create_subprocess_shell` fallback in `TerminalManager`; force named confirmation on dangerous loader/interpreter env vars (`LD_*`, `DYLD_*`, `PYTHON*`, `NODE_OPTIONS`, `BASH_ENV`, `PATH`, etc.) unless `--yolo`
 - [ ] **VULN-03b**: Hard block writes to `**/.git/{hooks,config,info}/**`, `.gitmodules`, honk config dir, and VS Code user settings dir (resolved, case-insensitive, worktree-aware); confirmation prompt for `.vscode/`, `.idea/`, `.venv/`, `.env*`, `.envrc`
