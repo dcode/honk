@@ -33,13 +33,21 @@ if TYPE_CHECKING:
 
     from honk.agent.client import ClientEvents
     from honk.agent.prompt import PromptBlock
-    from honk.config import Config
+    from honk.config import ClientConfig, Config
 
 type ConfigOption = SessionConfigOptionSelect | SessionConfigOptionBoolean
 
 
 class AgentStartError(RuntimeError):
     """The agent process could not be started or did not complete the handshake."""
+
+
+def client_capabilities(cfg: ClientConfig) -> ClientCapabilities:
+    """What the ``initialize`` handshake advertises; mirrors HonkClient's enforcement."""
+    return ClientCapabilities(
+        fs=FileSystemCapabilities(read_text_file=cfg.fs_read, write_text_file=cfg.fs_write),
+        terminal=cfg.terminal,
+    )
 
 
 def resolve_command(command: list[str]) -> list[str]:
@@ -123,10 +131,7 @@ class AgentSession:
             self.init = await asyncio.wait_for(
                 conn.initialize(
                     protocol_version=PROTOCOL_VERSION,
-                    client_capabilities=ClientCapabilities(
-                        fs=FileSystemCapabilities(read_text_file=True, write_text_file=True),
-                        terminal=True,
-                    ),
+                    client_capabilities=client_capabilities(self.config.client),
                     client_info=Implementation(name="honk", title="honk", version=__version__),
                 ),
                 timeout=self.config.agent.startup_timeout,
