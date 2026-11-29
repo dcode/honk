@@ -64,7 +64,7 @@ flowchart TD
 ```
 
 ### Tier 1: Immediate Safety & Hardening
-- [ ] **VULN-08**: Full, scrollable `raw_input` in permission dialog, displayed above agent title with "N more lines" indicator
+- [x] **VULN-08** (#6): Full, scrollable `raw_input` in permission dialog, displayed above agent title with "N more lines" indicator
 - [ ] **VULN-03a**: Add `-c core.fsmonitor=false --no-optional-locks` and `GIT_OPTIONAL_LOCKS=0` to all honk-initiated git calls
 - [ ] **VULN-05**: Remove `fetch` from default `auto_approve` list in config and example template
 

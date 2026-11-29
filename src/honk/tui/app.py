@@ -397,7 +397,7 @@ class HonkApp(App[None]):
                 future.set_result(result)
 
         self.bell()
-        await self.push_screen(PermissionScreen(tool_call, options), callback=_done)
+        await self.push_screen(PermissionScreen(tool_call, options, cwd=self.cwd), callback=_done)
         return PermissionDecision(option_id=await future)
 
     def on_file_written(self, path: Path) -> None:
