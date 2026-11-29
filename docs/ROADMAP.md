@@ -5,9 +5,15 @@
 
 ## Where I left off
 
-- _2026-11-29_ — Working the #11 chain in dependency order: #8 → #6 → #10 → #11, one PR each.
-  #8 adds `[client] fs`/`terminal`, advertised at `initialize` and enforced in the handlers.
-  Started `docs/adr/` (ADR-0001: Client RPCs are an authorization boundary) and `GLOSSARY.md`.
+- _2026-11-29_ — Security chain for #11 done as stacked PRs, all awaiting review/merge:
+  #8 `[client]` capability toggles (dcode/honk#20) → #6 un-truncated permission dialog
+  (dcode/honk#21) → #10 Standing Grants + `/permissions` (dcode/honk#22, based on #21) →
+  #11 Active-Turn gate + Prior Approvals + local confirmation (based on #22 with #8 merged
+  in). Merge in that order. Added `docs/adr/` (ADR-0001, ADR-0002) and `GLOSSARY.md`.
+  **Behaviour change to remember:** client writes/terminals now prompt unless approved
+  (exact Prior Approval, `auto_approve`, Standing Grant or `--yolo`); "Always" no longer
+  reaches the agent. Next: #12 (env vars, shell fallback) and #13 (protected paths) build
+  on #11's local confirmation; then #18 (MCP Apps bridge) is unblocked.
 - _2026-11-29_ — MCP Apps (tracking #16). Phase 1 (#17) merged in dcode/honk#19:
   honk detects Goose's `tool_call_update._meta.goose.mcpApp`, marks the tool call
   "🧩 interactive app available", and adds `/app` (list; opening explains it isn't supported yet)
@@ -70,7 +76,7 @@ flowchart TD
 
 ### Tier 2: Core Boundaries & Enforcements
 - [x] **Capability toggles** (#8): Add `[client] fs = "read-write" | "read-only" | "off"` and `terminal = true | false`; reject disabled capabilities with `method_not_found`
-- [ ] **VULN-01**: Honk-side confirmation for `fs/write_text_file` and `terminal/create`; skip only on exact match with user-approved tool call; reject when no turn is active
+- [x] **VULN-01** (#11): Honk-side confirmation for `fs/write_text_file` and `terminal/create`; skip only on exact match with user-approved tool call; reject when no turn is active
 - [ ] **VULN-02**: Drop `create_subprocess_shell` fallback in `TerminalManager`; force named confirmation on dangerous loader/interpreter env vars (`LD_*`, `DYLD_*`, `PYTHON*`, `NODE_OPTIONS`, `BASH_ENV`, `PATH`, etc.) unless `--yolo`
 - [ ] **VULN-03b**: Hard block writes to `**/.git/{hooks,config,info}/**`, `.gitmodules`, honk config dir, and VS Code user settings dir (resolved, case-insensitive, worktree-aware); confirmation prompt for `.vscode/`, `.idea/`, `.venv/`, `.env*`, `.envrc`
 - [x] **VULN-04** (#10): Key permission cache on `kind + name` only; warn on broad `execute` tools; directory-scoped grants when locations provided; `execute` grants expire at turn end; show standing grants in status bar; add `/permissions` command

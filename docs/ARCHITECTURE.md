@@ -44,9 +44,21 @@ config.py:      pydantic models loaded from TOML
   most every 50 ms, and the transcript uses
   `anchor()` instead of a `scroll_end()` per chunk. The update consumer also yields to the
   event loop every ~12 ms during a burst so input and repaints keep running.
-- **Permissions**: auto-approve by tool kind (config), "allow always" remembered per
-  `(kind, tool name)` for the session, `--yolo`/`/yolo` approves everything. We always pick
-  `allow_once` when auto-approving so the agent never persists rules on our behalf.
+- **Client RPCs are an authorization boundary** (ADR-0001). Each `fs/*` / `terminal/*`
+  handler checks, in order: `[client]` capability (`method_not_found`), the **Active-Turn
+  gate** (no read/write/terminal-create outside a Turn), the workspace path rules, then
+  authorization. Writes and new terminals need a matching **Prior Approval** or honk's own
+  decision: policy (`auto_approve`, Standing Grant, `--yolo`) or a local prompt showing the
+  diff against disk / the command, args, cwd and env. Prior Approvals are recorded when the
+  user approves a `session/request_permission`, judged against the tool call as merged from
+  all its `tool_call`/`tool_call_update` notifications (`agent/approvals.py`), hold the
+  *exact* effect, are single-use and end with the Turn. Turns are bracketed by
+  `AgentSession.prompt` → `HonkClient.begin_turn()`/`end_turn()`.
+- **Permissions**: auto-approve by tool kind (config), Standing Grants (ADR-0002: keyed on
+  `(kind, name)`, directory-scoped for file tools, Turn-scoped for `execute`, listed and
+  revoked via `/permissions`), `--yolo`/`/yolo` approves everything. Anything honk approves,
+  including the user's "Always", goes to the agent as `allow_once`, so the agent never
+  persists rules of its own.
 - **fs sandbox**: client `fs/*` requests must be absolute paths inside the workspace unless
   `[fs].allow_outside_workspace`. (Goose's own developer tools edit files directly and are not
   covered by this; they are governed by the permission prompts.)

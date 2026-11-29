@@ -28,10 +28,9 @@ if TYPE_CHECKING:
 
     from acp.schema import ToolCallUpdate
 
+from honk.agent.approvals import CONTENT_KEYS, PATH_KEYS, REPLACE_KEYS
+
 MAX_DIFF_SOURCE_BYTES = 2 * 1024 * 1024
-PATH_KEYS = ("path", "file_path", "filepath", "file", "filename", "target_file")
-CONTENT_KEYS = ("content", "new_text", "newText", "file_text", "new_content", "text")
-REPLACE_KEYS = (("old_str", "new_str"), ("old_string", "new_string"), ("oldText", "newText"))
 
 
 def visible(text: str) -> str:
