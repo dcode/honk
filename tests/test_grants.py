@@ -8,7 +8,11 @@ from acp.schema import ToolCallLocation, ToolCallUpdate
 
 from honk.agent.grants import GrantStore, StandingGrant, grant_for
 
-CWD = Path("/w")
+CWD = Path("/w").resolve()  # resolved: on Windows this gains a drive letter
+
+
+def w(rel: str) -> str:
+    return str(CWD / rel)
 
 
 def tc(
@@ -19,26 +23,26 @@ def tc(
 
 
 def test_no_grant_without_name() -> None:
-    assert grant_for(tc(name=None, paths=["/w/a.py"]), CWD) is None
+    assert grant_for(tc(name=None, paths=[w("a.py")]), CWD) is None
     assert grant_for(tc("execute", name=""), CWD) is None
 
 
 def test_file_grant_needs_locations_and_scopes_to_their_dirs() -> None:
     assert grant_for(tc(paths=[]), CWD) is None
-    g = grant_for(tc(paths=["src/a.py", "/w/docs/b.md"]), CWD)
+    g = grant_for(tc(paths=["src/a.py", w("docs/b.md")]), CWD)
     assert g is not None
-    assert g == StandingGrant("edit", "editor", (Path("/w/docs"), Path("/w/src")))
-    assert g.scope == "in /w/docs, /w/src"
-    assert g.matches(tc(paths=["/w/src/deep/c.py"]), CWD)
-    assert g.matches(tc(paths=["/w/src/a.py", "docs/x.md"]), CWD)
+    assert g == StandingGrant("edit", "editor", ((CWD / "docs"), (CWD / "src")))
+    assert g.scope == f"in {CWD / 'docs'}, {CWD / 'src'}"
+    assert g.matches(tc(paths=[w("src/deep/c.py")]), CWD)
+    assert g.matches(tc(paths=[w("src/a.py"), "docs/x.md"]), CWD)
     # Any location outside the granted subtrees, or none at all, doesn't match.
-    assert not g.matches(tc(paths=["/w/src/a.py", "/w/other.py"]), CWD)
-    assert not g.matches(tc(paths=["/w/srcfoo/a.py"]), CWD)  # prefix, not a subdirectory
-    assert not g.matches(tc(paths=["/w/src/../secret.py"]), CWD)  # resolved before matching
+    assert not g.matches(tc(paths=[w("src/a.py"), w("other.py")]), CWD)
+    assert not g.matches(tc(paths=[w("srcfoo/a.py")]), CWD)  # prefix, not a subdirectory
+    assert not g.matches(tc(paths=[w("src/../secret.py")]), CWD)  # resolved before matching
     assert not g.matches(tc(paths=[]), CWD)
     # Same scope but a different tool or kind doesn't match.
-    assert not g.matches(tc(name="other", paths=["/w/src/a.py"]), CWD)
-    assert not g.matches(tc("delete", paths=["/w/src/a.py"]), CWD)
+    assert not g.matches(tc(name="other", paths=[w("src/a.py")]), CWD)
+    assert not g.matches(tc("delete", paths=[w("src/a.py")]), CWD)
 
 
 def test_execute_and_other_kinds() -> None:
@@ -57,8 +61,8 @@ def test_execute_and_other_kinds() -> None:
 
 def test_store_add_widens_find_end_turn_and_revoke() -> None:
     store = GrantStore()
-    a = grant_for(tc(paths=["/w/src/a.py"]), CWD)
-    b = grant_for(tc(paths=["/w/docs/b.md"]), CWD)
+    a = grant_for(tc(paths=[w("src/a.py")]), CWD)
+    b = grant_for(tc(paths=[w("docs/b.md")]), CWD)
     shell = grant_for(tc("execute", "shell"), CWD)
     web = grant_for(tc("fetch", "web"), CWD)
     for g in (a, b, shell, web):
@@ -66,8 +70,8 @@ def test_store_add_widens_find_end_turn_and_revoke() -> None:
         store.add(g)
     assert len(store) == 3  # a and b merged into one edit:editor grant
     (edit, *_) = list(store)
-    assert edit.dirs == (Path("/w/docs"), Path("/w/src"))
-    assert store.find(tc(paths=["/w/docs/x"]), CWD) == edit
+    assert edit.dirs == ((CWD / "docs"), (CWD / "src"))
+    assert store.find(tc(paths=[w("docs/x")]), CWD) == edit
     assert store.find(tc(paths=["/tmp/x"]), CWD) is None
 
     assert [g.key for g in store.end_turn()] == ["execute:shell"]
