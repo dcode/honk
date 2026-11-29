@@ -9,6 +9,8 @@ Run as: ``python tests/fake_agent.py``. Behaviour is keyed off the prompt text:
 * ``read <path>``      -> reads <path> via fs/read_text_file and echoes it
 * ``term <cmd...>``    -> runs a command through the client terminal API
 * ``stream <n>``       -> streams n tiny chunks back-to-back
+* ``app``              -> a tool call whose result advertises an MCP App (goose
+                          ``_meta.goose.mcpApp``), plus one with malformed app metadata
 * ``slow``             -> waits until cancelled
 * ``fail``             -> raises an internal error
 """
@@ -134,7 +136,45 @@ class FakeAgent:
             session_id,
             AgentMessageChunk(session_update="agent_message_chunk", content=text("old a")),
         )
+        # Goose replays tool results, including their MCP App metadata.
+        await self.emit_app_call(session_id, "old-app", "ui://weather/forecast")
         return LoadSessionResponse(modes=self._modes())
+
+    async def emit_app_call(
+        self, sid: str, call_id: str, uri: str, *, meta_override: Any = None
+    ) -> None:
+        """A tool call whose completed update carries goose's ``mcpApp`` metadata."""
+        assert self.client
+        await self.client.session_update(
+            sid,
+            ToolCallStart(
+                session_update="tool_call",
+                tool_call_id=call_id,
+                title="Render forecast",
+                kind="other",
+                status="in_progress",
+                field_meta={"goose": {"toolCall": {"toolName": "weather__render"}}},
+            ),
+        )
+        meta = meta_override or {
+            "goose": {
+                "mcpApp": {
+                    "resourceUri": uri,
+                    "extensionName": "weather",
+                    "toolName": "weather__render",
+                }
+            }
+        }
+        await self.client.session_update(
+            sid,
+            ToolCallProgress(
+                session_update="tool_call_update",
+                tool_call_id=call_id,
+                status="completed",
+                content=[ContentToolCallContent(type="content", content=text("Sunny, 21°C"))],
+                field_meta=meta,
+            ),
+        )
 
     async def set_session_mode(
         self, session_id: str, mode_id: str, **_: Any
@@ -263,6 +303,16 @@ class FakeAgent:
             out = await c.terminal_output(session_id=sid, terminal_id=t.terminal_id)
             await c.release_terminal(session_id=sid, terminal_id=t.terminal_id)
             await self.say(sid, f"exit={exit_.exit_code} out={out.output.strip()}")
+        elif cmd == "app":
+            await self.emit_app_call(sid, "app-1", "ui://weather/forecast")
+            # Malformed: not a ui:// resource. Must be ignored, not crash the client.
+            await self.emit_app_call(
+                sid,
+                "app-bad",
+                "",
+                meta_override={"goose": {"mcpApp": {"resourceUri": "https://evil.example/"}}},
+            )
+            await self.say(sid, "here is the forecast")
         elif cmd == "stream":
             # Token-sized chunks as fast as possible, like a real model stream.
             for i in range(int(rest)):

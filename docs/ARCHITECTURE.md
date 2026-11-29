@@ -52,6 +52,11 @@ config.py:      pydantic models loaded from TOML
   covered by this; they are governed by the permission prompts.)
 - **Agent stderr** goes to a per-run log under the platform log dir (`/log` shows it) so an
   unread pipe can never block the agent.
+- **MCP Apps are detected, not hosted (yet).** Goose flags a tool result that has an
+  interactive UI with `_meta.goose.mcpApp` on its `tool_call_update` (and strips any copy an MCP
+  server injects itself). `agent/apps.py` parses it defensively, since it's an unstable extension,
+  and the TUI shows a marker plus `/app`. Rendering needs a browser; the planned local bridge and
+  its security constraints are in #18.
 - **Editor context is advisory**: every provider is best-effort and must never raise into the UI.
   It is sent as an `<editor-context>` text block plus a `resource_link` for the active file
   (links are baseline ACP; embedding is only used for explicit `@mentions` when the agent

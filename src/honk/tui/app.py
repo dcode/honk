@@ -15,6 +15,7 @@ from textual.binding import Binding, BindingType
 from textual.containers import VerticalScroll
 from textual.widgets import Footer, Static
 
+from honk.agent.apps import parse_mcp_app
 from honk.agent.client import PermissionDecision
 from honk.agent.prompt import build_prompt
 from honk.agent.session import AgentSession, AgentStartError
@@ -37,6 +38,7 @@ if TYPE_CHECKING:
     from acp.schema import AvailableCommand, PermissionOption, ToolCallUpdate
     from textual.widget import Widget
 
+    from honk.agent.apps import McpApp
     from honk.agent.client import ClientEvents, SessionUpdate
     from honk.config import Config
     from honk.environment import TerminalEnv
@@ -84,6 +86,8 @@ class HonkApp(App[None]):
         self.session = factory(config, self.cwd, self)
         self.commands = CommandRouter(self)
         self.available_commands: list[AvailableCommand] = []
+        self.apps: list[McpApp] = []
+        """MCP Apps seen on tool results this session, in order (#17)."""
         self.snapshot: EditorSnapshot | None = None
         self.busy = False
         self.ready = False
@@ -323,11 +327,15 @@ class HonkApp(App[None]):
                 widget = ToolCallWidget(update)  # type: ignore[arg-type]
                 self._tools[widget.tool_call_id] = widget
                 await self.mount_entry(widget)
+                self._note_app(update.field_meta, widget)
             case "tool_call_update":
                 widget = self._tools.get(update.tool_call_id)  # type: ignore[union-attr]
                 if widget is None:
+                    # Still record the app (e.g. a replay without the initial tool_call).
+                    self._note_app(update.field_meta, None, update.tool_call_id)  # type: ignore[union-attr]
                     return
                 widget.apply(update)  # type: ignore[arg-type]
+                self._note_app(update.field_meta, widget)
                 if (
                     update.status == "completed"  # type: ignore[union-attr]
                     and widget.kind in ("edit", "delete", "move")
@@ -364,6 +372,20 @@ class HonkApp(App[None]):
                 )
             case _:
                 pass
+
+    def _note_app(
+        self, meta: object, widget: ToolCallWidget | None, tool_call_id: str = ""
+    ) -> None:
+        """Record an MCP App advertised in a tool call's ``_meta`` (Goose extension)."""
+        call_id = widget.tool_call_id if widget is not None else tool_call_id
+        title = widget.title_text if widget is not None else ""
+        app = parse_mcp_app(meta, tool_call_id=call_id, title=title)
+        if app is None:
+            return
+        if widget is not None and widget.mcp_app is None:
+            widget.set_mcp_app(app)
+        if not any(a.tool_call_id == call_id for a in self.apps):
+            self.apps.append(app)
 
     async def ask_permission(
         self, tool_call: ToolCallUpdate, options: list[PermissionOption]
