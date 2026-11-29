@@ -151,8 +151,12 @@ class HonkApp(App[None]):
         parts.append(short_path(self.cwd))
         if badges := self.term.badges():
             parts.append("[" + ", ".join(badges) + "]")
-        if self.config.permissions.yolo or self.session.client.policy.yolo:
+        policy = self.session.client.policy
+        if self.config.permissions.yolo or policy.yolo:
             parts.append("⚠ yolo")
+        if grants := list(policy.grants):
+            names = ", ".join(g.name for g in grants[:2]) + ("…" if len(grants) > 2 else "")
+            parts.append(f"🔓 {len(grants)} grant{'s' if len(grants) != 1 else ''}: {names}")
         if self.usage:
             used, size = self.usage
             parts.append(f"ctx {fmt_tokens(used)}/{fmt_tokens(size)}")
@@ -388,7 +392,11 @@ class HonkApp(App[None]):
             self.apps.append(app)
 
     async def ask_permission(
-        self, tool_call: ToolCallUpdate, options: list[PermissionOption]
+        self,
+        tool_call: ToolCallUpdate,
+        options: list[PermissionOption],
+        *,
+        always_note: str | None = None,
     ) -> PermissionDecision:
         future: asyncio.Future[str | None] = asyncio.get_running_loop().create_future()
 
@@ -397,8 +405,11 @@ class HonkApp(App[None]):
                 future.set_result(result)
 
         self.bell()
-        await self.push_screen(PermissionScreen(tool_call, options, cwd=self.cwd), callback=_done)
-        return PermissionDecision(option_id=await future)
+        screen = PermissionScreen(tool_call, options, cwd=self.cwd, always_note=always_note)
+        await self.push_screen(screen, callback=_done)
+        decision = PermissionDecision(option_id=await future)
+        self.refresh_status()  # a new Standing Grant shows in the badge
+        return decision
 
     def on_file_written(self, path: Path) -> None:
         self.call_later(self.notice, f"✏️  wrote {path}")

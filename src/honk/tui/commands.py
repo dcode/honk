@@ -50,6 +50,12 @@ class CommandRouter:
             ("open", "/open path[:line]", "Open a file in the hosting editor", self.cmd_open),
             ("load", "/load session-id", "Resume a previous agent session", self.cmd_load),
             ("yolo", "/yolo", "Toggle auto-approve of every tool call", self.cmd_yolo),
+            (
+                "permissions",
+                "/permissions [revoke N|name|all | clear]",
+                "List or revoke Standing Grants",
+                self.cmd_permissions,
+            ),
             ("log", "/log", "Show the agent stderr log path", self.cmd_log),
             ("app", "/app [n]", "List interactive MCP Apps from tool results", self.cmd_app),
         ]:
@@ -285,6 +291,37 @@ class CommandRouter:
             "browser bridge, which isn't available yet. The tool's text output is shown above.",
             "warning",
         )
+
+    async def cmd_permissions(self, args: list[str]) -> None:
+        policy = self.app.session.client.policy
+        grants = policy.grants
+        if args and args[0] in ("revoke", "clear"):
+            selector = "all" if args[0] == "clear" else " ".join(args[1:])
+            if not selector:
+                await self.say("Usage: /permissions revoke <N|name|all>", "warning")
+                return
+            removed = grants.revoke(selector)
+            self.app.refresh_status()
+            if removed:
+                names = ", ".join(g.key for g in removed)
+                await self.say(f"Revoked {len(removed)} grant(s): {names}")
+            else:
+                await self.say(f"No Standing Grant matches {selector!r}.", "warning")
+            return
+        if args:
+            await self.say("Usage: /permissions [revoke <N|name|all> | clear]", "warning")
+            return
+        table = Table(title="Standing Grants", box=None)
+        table.add_column("#", style="bold cyan", justify="right")
+        table.add_column("tool")
+        table.add_column("scope", style="dim")
+        for i, g in enumerate(grants, start=1):
+            table.add_row(str(i), g.key, g.scope)
+        if not len(grants):
+            table.add_row("", "(none)", "")
+        auto = ", ".join(sorted(policy.auto_kinds)) or "(none)"
+        table.caption = f"auto_approve: {auto}" + ("   ⚠ yolo is ON" if policy.yolo else "")
+        await self.show(table)
 
     async def cmd_log(self, _: list[str]) -> None:
         await self.say(f"agent stderr: {self.app.session.stderr_log}")

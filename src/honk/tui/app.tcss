@@ -131,6 +131,11 @@ PermissionScreen {
     height: 1;
 }
 
+#permission-always {
+    color: $warning;
+    margin-top: 1;
+}
+
 #permission-buttons {
     height: auto;
     margin-top: 1;

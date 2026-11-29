@@ -19,7 +19,7 @@ if TYPE_CHECKING:
 
 # Rows the dialog needs besides the detail pane: heading (+margin), the "more"
 # line, buttons (+margin), padding and border, plus a little screen margin.
-DIALOG_CHROME_ROWS = 14
+DIALOG_CHROME_ROWS = 16
 MIN_DETAIL_ROWS = 3
 
 OPTION_VARIANT = {
@@ -62,10 +62,12 @@ class PermissionScreen(ModalScreen[str | None]):
         options: list[PermissionOption],
         *,
         cwd: Path | None = None,
+        always_note: str | None = None,
     ) -> None:
         super().__init__(classes="permission-screen")
         self.tool_call = tool_call
         self.options = options
+        self.always_note = always_note
         self.detail = build_detail(tool_call, cwd or Path.cwd())
 
     @property
@@ -79,10 +81,15 @@ class PermissionScreen(ModalScreen[str | None]):
             with DetailScroll(id="permission-detail"):
                 yield Static(self.detail, id="permission-body")
             yield Static("", id="permission-more")
+            if self.always_note:
+                yield Static(self.always_note, id="permission-always")
             with Horizontal(id="permission-buttons"):
                 for i, opt in enumerate(self.options, start=1):
+                    label = f"{i}. {opt.name}"
+                    if opt.kind == "allow_always" and self.tool_call.kind == "execute":
+                        label += " ⚠ any command, this Turn"
                     yield Button(
-                        f"{i}. {opt.name}",
+                        label,
                         id=f"opt-{i}",
                         variant=OPTION_VARIANT.get(opt.kind, "default"),  # type: ignore[arg-type]
                     )

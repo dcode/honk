@@ -70,7 +70,7 @@ flowchart TD
 - [ ] **VULN-01**: Honk-side confirmation for `fs/write_text_file` and `terminal/create`; skip only on exact match with user-approved tool call; reject when no turn is active
 - [ ] **VULN-02**: Drop `create_subprocess_shell` fallback in `TerminalManager`; force named confirmation on dangerous loader/interpreter env vars (`LD_*`, `DYLD_*`, `PYTHON*`, `NODE_OPTIONS`, `BASH_ENV`, `PATH`, etc.) unless `--yolo`
 - [ ] **VULN-03b**: Hard block writes to `**/.git/{hooks,config,info}/**`, `.gitmodules`, honk config dir, and VS Code user settings dir (resolved, case-insensitive, worktree-aware); confirmation prompt for `.vscode/`, `.idea/`, `.venv/`, `.env*`, `.envrc`
-- [ ] **VULN-04**: Key permission cache on `kind + name` only; warn on broad `execute` tools; directory-scoped grants when locations provided; `execute` grants expire at turn end; show standing grants in status bar; add `/permissions` command
+- [x] **VULN-04** (#10): Key permission cache on `kind + name` only; warn on broad `execute` tools; directory-scoped grants when locations provided; `execute` grants expire at turn end; show standing grants in status bar; add `/permissions` command
 
 ### Tier 3: Sanitization & Robustness
 - [ ] **VULN-06**: Restrict `@mention` auto-embedding to workspace files; require confirmation before attaching outside-workspace or deny-listed paths (`~/.ssh`, `~/.aws`, `.env*`); show attachments before sending

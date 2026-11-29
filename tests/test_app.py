@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import io
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
+from rich.console import Console
 from textual import events
-from textual.widgets import Static
+from textual.widgets import Button, Static
 
 from honk.config import Config, IdeConfig, PermissionsConfig, UiConfig
 from honk.environment import Host, TerminalEnv
@@ -63,8 +65,17 @@ async def submit(pilot: Pilot[None], text: str) -> None:
     await pilot.pause()
 
 
+def plain(content: object) -> str:
+    """Plain text of a Static's content, including Rich renderables like tables."""
+    if isinstance(content, str):
+        return content
+    console = Console(width=200, file=io.StringIO(), record=True, color_system=None)
+    console.print(content)
+    return console.export_text()
+
+
 def notices(app: HonkApp) -> str:
-    return "\n".join(str(n.render()) for n in app.query(SystemNotice))
+    return "\n".join(plain(n.content) for n in app.query(SystemNotice))
 
 
 async def test_boot_and_echo(config: Config, workspace: Path) -> None:
@@ -124,7 +135,9 @@ async def test_permission_modal(config: Config, workspace: Path) -> None:
         await wait_for(pilot, lambda: isinstance(app.screen, PermissionScreen))
         await pilot.click("#opt-2")  # Always
         await wait_for(pilot, lambda: not app.busy)
-        assert "outcome=always" in app.query(AgentMessage).last().raw
+        # honk records the Standing Grant; the agent only ever gets allow_once (#10).
+        assert "outcome=yes" in app.query(AgentMessage).last().raw
+        assert [g.key for g in app.session.client.policy.grants] == ["edit:developer__text_editor"]
         # Remembered: next identical request is auto-approved without a modal.
         await submit(pilot, "permission")
         await wait_for(
@@ -530,3 +543,75 @@ async def test_permission_dialog_shows_everything_and_scrolls(
         await pilot.press("3")  # number keys still pick directly
         await wait_for(pilot, lambda: not app.busy)
         assert "outcome=no" in app.query(AgentMessage).last().raw
+
+
+def status(app: HonkApp) -> str:
+    return str(app.query_one("#status-bar", Static).render())
+
+
+async def test_standing_grants_ui(config: Config, workspace: Path) -> None:
+    """#10: execute warning, Turn expiry, status badge, /permissions list and revoke."""
+    app = make_app(config, workspace)
+    async with app.run_test(size=(140, 40)) as pilot:
+        await wait_for(pilot, lambda: app.ready)
+        grants = app.session.client.policy.grants
+
+        # execute: "Always" carries the warning and only lasts for the Turn.
+        await submit(pilot, "permission-run")
+        await wait_for(pilot, lambda: isinstance(app.screen, PermissionScreen))
+        screen = app.screen
+        assert isinstance(screen, PermissionScreen)
+        assert "any command, this Turn" in str(screen.query_one("#opt-2", Button).label)
+        note = str(screen.query_one("#permission-always", Static).render())
+        assert "ANY command from developer__shell" in note
+        await pilot.press("2")
+        await wait_for(pilot, lambda: not app.busy)
+        assert "outcome=yes" in app.query(AgentMessage).last().raw  # allow_once on the wire
+        assert len(grants) == 0  # expired with the Turn
+        assert "🔓" not in status(app)
+
+        # edit: session-scoped grant for the file's directory, shown in the status bar.
+        await submit(pilot, "permission")
+        await wait_for(pilot, lambda: isinstance(app.screen, PermissionScreen))
+        assert "in " in str(app.screen.query_one("#permission-always", Static).render())
+        await pilot.press("2")
+        await wait_for(pilot, lambda: not app.busy)
+        assert [g.key for g in grants] == ["edit:developer__text_editor"]
+        await wait_for(pilot, lambda: "🔓 1 grant: developer__text_editor" in status(app))
+
+        await submit(pilot, "/permissions")
+        await wait_for(pilot, lambda: "auto_approve:" in notices(app))
+        listing = notices(app)
+        assert "edit:developer__text_editor" in listing
+        assert f"in {workspace / 'src'}" in listing
+        await submit(pilot, "/permissions revoke 7")
+        await wait_for(pilot, lambda: "No Standing Grant matches '7'" in notices(app))
+        await submit(pilot, "/permissions revoke")
+        await wait_for(pilot, lambda: "Usage: /permissions revoke" in notices(app))
+        await submit(pilot, "/permissions bogus")
+        await wait_for(pilot, lambda: "Usage: /permissions [revoke" in notices(app))
+        await submit(pilot, "/permissions revoke developer__text_editor")
+        await wait_for(pilot, lambda: "Revoked 1 grant(s)" in notices(app))
+        assert len(grants) == 0
+        await wait_for(pilot, lambda: "🔓" not in status(app))
+
+        # A revoked grant prompts again; /permissions clear revokes everything.
+        await submit(pilot, "permission")
+        await wait_for(pilot, lambda: isinstance(app.screen, PermissionScreen))
+        await pilot.press("2")
+        await wait_for(pilot, lambda: not app.busy)
+        await submit(pilot, "/permissions clear")
+        await wait_for(pilot, lambda: len(grants) == 0)
+
+
+async def test_no_always_option_without_tool_name(config: Config, workspace: Path) -> None:
+    app = make_app(config, workspace)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await wait_for(pilot, lambda: app.ready)
+        await submit(pilot, "permission-anon")
+        await wait_for(pilot, lambda: isinstance(app.screen, PermissionScreen))
+        labels = [str(b.label) for b in app.screen.query(Button)]
+        assert labels == ["1. Allow", "2. Deny"]
+        assert not app.screen.query("#permission-always")
+        await pilot.press("1")
+        await wait_for(pilot, lambda: not app.busy)

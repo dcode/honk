@@ -161,9 +161,15 @@ class AgentSession:
         if self.session_id is None:
             await self.new_session()
         assert self.session_id is not None  # noqa: S101
-        resp = await self.conn.prompt(session_id=self.session_id, prompt=cast("list[Any]", blocks))
-        # Updates sent before the response may still be queued; apply them first.
-        await self.client.drain_updates()
+        self.client.begin_turn()
+        try:
+            resp = await self.conn.prompt(
+                session_id=self.session_id, prompt=cast("list[Any]", blocks)
+            )
+            # Updates sent before the response may still be queued; apply them first.
+            await self.client.drain_updates()
+        finally:
+            self.client.end_turn()
         return resp
 
     async def cancel(self) -> None:
