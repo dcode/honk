@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import difflib
 import json
 from typing import TYPE_CHECKING, Any, ClassVar
 
@@ -15,6 +14,8 @@ from textual.containers import Vertical
 from textual.message import Message
 from textual.reactive import reactive
 from textual.widgets import Collapsible, Markdown, Static, TextArea
+
+from honk.tui.permission_detail import unified_diff
 
 if TYPE_CHECKING:
     from acp.schema import (
@@ -132,15 +133,7 @@ class ThoughtBlock(Collapsible):
 
 
 def render_diff(path: str, old: str | None, new: str) -> RenderableType:
-    diff = "".join(
-        difflib.unified_diff(
-            (old or "").splitlines(keepends=True),
-            new.splitlines(keepends=True),
-            fromfile=f"a/{path}" if old is not None else "/dev/null",
-            tofile=f"b/{path}",
-            n=2,
-        )
-    )
+    diff = unified_diff(path, old, new)
     if len(diff) > MAX_TOOL_TEXT:
         diff = diff[:MAX_TOOL_TEXT] + "\n… (diff truncated)\n"
     return Syntax(diff or "(no changes)", "diff", theme="ansi_dark", word_wrap=True)

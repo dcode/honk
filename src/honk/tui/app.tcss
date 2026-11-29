@@ -109,16 +109,26 @@ PermissionScreen {
     width: 90%;
     max-width: 110;
     height: auto;
-    max-height: 80%;
     padding: 1 2;
     border: thick $warning;
     background: $surface;
 }
 
+#permission-heading {
+    text-style: bold;
+    color: $warning;
+    margin-bottom: 1;
+}
+
 #permission-detail {
     height: auto;
-    max-height: 30;
-    overflow-y: auto;
+    scrollbar-size-vertical: 1;
+}
+
+#permission-more {
+    color: $warning;
+    text-style: bold;
+    height: 1;
 }
 
 #permission-buttons {

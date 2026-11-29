@@ -2,18 +2,25 @@
 
 from __future__ import annotations
 
-import json
+from pathlib import Path
 from typing import TYPE_CHECKING, ClassVar
 
-from rich.text import Text
 from textual.binding import Binding, BindingType
-from textual.containers import Horizontal, Vertical
+from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
 from textual.widgets import Button, Static
 
+from honk.tui.permission_detail import build_detail
+
 if TYPE_CHECKING:
     from acp.schema import PermissionOption, ToolCallUpdate
+    from textual import events
     from textual.app import ComposeResult
+
+# Rows the dialog needs besides the detail pane: heading (+margin), the "more"
+# line, buttons (+margin), padding and border, plus a little screen margin.
+DIALOG_CHROME_ROWS = 14
+MIN_DETAIL_ROWS = 3
 
 OPTION_VARIANT = {
     "allow_once": "primary",
@@ -23,34 +30,55 @@ OPTION_VARIANT = {
 }
 
 
+class DetailScroll(VerticalScroll):
+    """The permission detail pane. Not focusable: Tab/arrows stay on the options."""
+
+    can_focus = False
+
+
 class PermissionScreen(ModalScreen[str | None]):
-    """Ask the user to pick one of the agent's permission options. Esc = cancel."""
+    """Ask the user to pick one of the agent's permission options. Esc = cancel.
 
-    BINDINGS: ClassVar[list[BindingType]] = [Binding("escape", "dismiss_none", "Cancel")]
+    Shows everything being approved, un-truncated, with the exact input above the
+    agent's own description (#6). ↑/↓/PgUp/PgDn/Home/End scroll the detail;
+    1-9 pick an option; ←/→/Tab move between options; Enter presses one.
+    """
 
-    def __init__(self, tool_call: ToolCallUpdate, options: list[PermissionOption]) -> None:
+    BINDINGS: ClassVar[list[BindingType]] = [
+        Binding("escape", "dismiss_none", "Cancel"),
+        Binding("up", "scroll_detail('up')", "Scroll up", show=False, priority=True),
+        Binding("down", "scroll_detail('down')", "Scroll down", show=False, priority=True),
+        Binding("pageup", "scroll_detail('page_up')", show=False, priority=True),
+        Binding("pagedown", "scroll_detail('page_down')", show=False, priority=True),
+        Binding("home", "scroll_detail('home')", show=False, priority=True),
+        Binding("end", "scroll_detail('end')", show=False, priority=True),
+        Binding("left", "app.focus_previous", show=False),
+        Binding("right", "app.focus_next", show=False),
+    ]
+
+    def __init__(
+        self,
+        tool_call: ToolCallUpdate,
+        options: list[PermissionOption],
+        *,
+        cwd: Path | None = None,
+    ) -> None:
         super().__init__(classes="permission-screen")
         self.tool_call = tool_call
         self.options = options
+        self.detail = build_detail(tool_call, cwd or Path.cwd())
+
+    @property
+    def detail_text(self) -> str:
+        """Plain text of the detail pane, exactly as rendered (for tests and logs)."""
+        return self.detail.plain
 
     def compose(self) -> ComposeResult:
-        tc = self.tool_call
-        title = tc.title or tc.name or tc.tool_call_id
-        detail = Text()
-        detail.append("The agent wants to run:\n", style="dim")
-        detail.append(f"{title}\n", style="bold")
-        if tc.kind:
-            detail.append(f"kind: {tc.kind}\n", style="dim")
-        for loc in tc.locations or []:
-            detail.append(f"  {loc.path}{f':{loc.line}' if loc.line else ''}\n", style="cyan")
-        if tc.raw_input is not None:
-            try:
-                raw = json.dumps(tc.raw_input, indent=2, default=str)
-            except TypeError:
-                raw = str(tc.raw_input)
-            detail.append(raw[:1500], style="dim")
         with Vertical(id="permission-dialog"):
-            yield Static(detail, id="permission-detail")
+            yield Static("The agent asks for permission", id="permission-heading")
+            with DetailScroll(id="permission-detail"):
+                yield Static(self.detail, id="permission-body")
+            yield Static("", id="permission-more")
             with Horizontal(id="permission-buttons"):
                 for i, opt in enumerate(self.options, start=1):
                     yield Button(
@@ -59,19 +87,62 @@ class PermissionScreen(ModalScreen[str | None]):
                         variant=OPTION_VARIANT.get(opt.kind, "default"),  # type: ignore[arg-type]
                     )
 
+    @property
+    def scroller(self) -> DetailScroll:
+        return self.query_one("#permission-detail", DetailScroll)
+
     def on_mount(self) -> None:
         if self.options:
             self.query_one("#opt-1", Button).focus()
+        self.watch(self.scroller, "scroll_y", self._update_more, init=False)
+        self._fit_detail()
+
+    def on_resize(self, _: events.Resize) -> None:
+        self._fit_detail()
+
+    def _fit_detail(self) -> None:
+        """Cap the detail pane so the options are always on screen, however long it is."""
+        rows = max(MIN_DETAIL_ROWS, self.size.height - DIALOG_CHROME_ROWS)
+        self.scroller.styles.max_height = rows
+        self.call_after_refresh(self._update_more)
+
+    @property
+    def lines_below(self) -> int:
+        scroller = self.scroller
+        return max(0, round(scroller.max_scroll_y - scroller.scroll_y))
+
+    def _update_more(self) -> None:
+        more = self.query_one("#permission-more", Static)
+        remaining = self.lines_below
+        more.update(f"↓ {remaining} more line{'s' if remaining != 1 else ''}" if remaining else "")
+        more.display = remaining > 0
+
+    def action_scroll_detail(self, where: str) -> None:
+        scroller = self.scroller
+        match where:
+            case "up":
+                scroller.scroll_up(animate=False)
+            case "down":
+                scroller.scroll_down(animate=False)
+            case "page_up":
+                scroller.scroll_page_up(animate=False)
+            case "page_down":
+                scroller.scroll_page_down(animate=False)
+            case "home":
+                scroller.scroll_home(animate=False)
+            case _:
+                scroller.scroll_end(animate=False)
+        self.call_after_refresh(self._update_more)
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         idx = int((event.button.id or "opt-0").removeprefix("opt-")) - 1
         self.dismiss(self.options[idx].option_id if 0 <= idx < len(self.options) else None)
 
-    def on_key(self, event: object) -> None:
-        key = getattr(event, "key", "")
-        if isinstance(key, str) and key.isdigit():
-            idx = int(key) - 1
+    def on_key(self, event: events.Key) -> None:
+        if event.key.isdigit():
+            idx = int(event.key) - 1
             if 0 <= idx < len(self.options):
+                event.stop()
                 self.dismiss(self.options[idx].option_id)
 
     def action_dismiss_none(self) -> None:
