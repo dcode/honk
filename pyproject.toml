@@ -64,7 +64,8 @@ ignore = [
 ]
 
 [tool.ruff.lint.per-file-ignores]
-"tests/**" = ["S101", "ANN", "PLR2004", "S108", "PLC0415"]
+"src/honk/proxy/**" = ["A001", "A002"]  # "credits" is the gateway's own term
+"tests/**" = ["S101", "ANN", "PLR2004", "S108", "PLC0415", "A002"]
 
 [tool.ruff.format]
 docstring-code-format = true

@@ -112,6 +112,8 @@ class AgentSession:
         self.stderr_log.parent.mkdir(parents=True, exist_ok=True)
         stderr = self._stack.enter_context(self.stderr_log.open("ab"))
         env = {**os.environ, **self.config.agent.env}
+        if self.config.proxy.enabled:  # route the agent's provider through the proxy (#24)
+            env[self.config.proxy.agent_host_env] = self.config.proxy.base_url
         try:
             conn, proc = await self._stack.enter_async_context(
                 spawn_agent_process(

@@ -5,6 +5,22 @@
 
 ## Where I left off
 
+- _2026-11-30_ — #24 rate-limit proxy implemented on `feat/24-rate-limit-proxy` (PR open).
+  Usage:
+  - `honk proxy serve` (or `install-launchd` on macOS) with `[proxy] upstream` set.
+  - `[proxy] enabled = true` makes honk point goose at it (`OPENAI_HOST`) and show
+    credits in the status bar.
+  - Inspect it with `/proxy` or `honk proxy status`.
+  - Design is in ADR-0003.
+
+  **Not yet tried against the real gateway.** Check:
+  1. `/v1/models` is fetched with the client key and weights show in `Ctrl+O`.
+  2. Streamed responses carry `usage` (otherwise usage is estimated: see "(estimated)" in
+     `honk proxy serve -v`).
+  3. Real 429 bodies classify correctly: credit 429s fail fast, concurrency 429s retry.
+  4. Goose actually honours `OPENAI_HOST` for the configured provider. If it uses another
+     provider, set `agent_host_env`.
+
 - _2026-11-30_ — Security chain (#8, #6, #10, #11) merged. #25: `Ctrl+O`/palette model picker
   that keeps the typed prompt, Shift+Enter newline, Ctrl+D quit with "Don't ask again"
   (stored in `$HONK_STATE_DIR`/platform state dir, `honk/prefs.py`). Next: #24, the local

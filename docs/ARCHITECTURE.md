@@ -13,6 +13,7 @@ cli.py ──► tui/app.py (HonkApp, Textual) ──implements──► agent/c
                 ├─► agent/prompt.py   text + @mentions + editor context → ACP content blocks
                 └─► ide/collect.py    EditorSnapshot  ◄── ide/vscode.py (state.vscdb)
                                                       ◄── ide/git.py (git status)
+proxy/:         `honk proxy serve` rate-limit proxy (stdlib asyncio HTTP/1.1), see below
 environment.py: TerminalEnv from env vars (VS Code/Cursor/SSH/WSL/tmux…, editor CLI path)
 config.py:      pydantic models loaded from TOML
 ```
@@ -74,8 +75,33 @@ config.py:      pydantic models loaded from TOML
   (links are baseline ACP; embedding is only used for explicit `@mentions` when the agent
   advertises `embeddedContext`).
 
+## Rate-limit proxy (#24, ADR-0003)
+
+```
+goose (honk / Obsidian) ──HTTP──► proxy/server.py ──HTTPS (CONNECT via HTTPS_PROXY)──► gateway
+                                   │  proxy/http.py     request/response plumbing
+                                   │  proxy/usage.py    estimate request, parse usage (JSON/SSE)
+                                   │  proxy/models.py   credit weights from /v1/models (cached)
+                                   │  proxy/limiter.py  rpm/tpm/concurrency wait, daily fail-fast
+                                   │  proxy/ledger.py   rolling-24h credits in SQLite
+                                   └─ GET /__honk/usage ◄── proxy/client.py (status bar, /proxy,
+                                                                             `honk proxy status`)
+```
+
+- Only `POST` to `metered_paths` is metered; everything else passes through. `/v1/models`
+  also refreshes the weights.
+- Each request: `inspect_request` → `Limiter.admit(estimate)` → upstream (burst 429 retry) →
+  stream back while `UsageTracker` reads usage → `Ticket.finish(actual)`. The `Ticket`
+  always releases its concurrency slot, and refunds the estimate if nothing was spent.
+- honk with `[proxy] enabled` sets `agent_host_env` (default `OPENAI_HOST`) on the agent
+  process, and polls `/__honk/usage` every 15 s for the status bar.
+- `honk proxy install-launchd` writes `~/Library/LaunchAgents/dev.honk.proxy.plist`
+  (`RunAtLoad`, `KeepAlive`, no environment), so goose outside honk can share the proxy.
+
 ## Testing
 
 `tests/fake_agent.py` is a scripted ACP agent built on the SDK's agent side. Session tests
 spawn it as a real subprocess; UI tests drive `HonkApp` through Textual's `run_test()` pilot
 against the same agent, so the full stack (JSON-RPC, subprocess, widgets) is exercised.
+Proxy tests run the real server against a scripted fake gateway on loopback
+(`tests/test_proxy_server.py`); limiter tests use a fake clock, so nothing actually waits.

@@ -34,6 +34,7 @@ honk -C ~/src/project    # different workspace
 honk --agent "goose acp --with-builtin developer"
 honk doctor              # what did honk detect? (terminal, editor, agent path, context)
 honk init-config         # write a commented example config
+honk proxy serve         # local rate-limit proxy for your LLM gateway (see below)
 ```
 
 | Key | Action |
@@ -50,8 +51,32 @@ honk init-config         # write a commented example config
 | `1`…`n`, `Esc` | answer a permission prompt |
 
 Type `@path` (or `@"path with spaces"`) to attach files or directories. Slash commands:
-`/help /new /clear /mode /model /config /context /open /load /yolo /log /quit`. Commands the agent
+`/help /new /clear /mode /model /config /context /open /load /yolo /permissions /app /proxy /log /quit`. Commands the agent
 advertises (e.g. Goose's own) show up in `/help` and are passed through.
+
+## Rate-limit proxy
+
+If your LLM gateway enforces per-key quotas, `honk proxy` keeps every client under them.
+It handles requests and tokens per minute, concurrent requests, and a rolling-24h credit
+budget weighted per model. Under a burst limit it makes requests wait; it fails fast when
+the daily budget is spent. Models stay selectable as usual. Design: ADR-0003.
+
+```toml
+[proxy]
+enabled = true                      # honk points goose at the proxy, shows credits in the status bar
+upstream = "https://gateway.example"
+[proxy.limits]
+tier = "tier1"                      # or "custom" with daily_credits / tpm / rpm / concurrency
+```
+
+```bash
+honk proxy serve -v               # foreground, logs each request's tokens and credits
+honk proxy install-launchd        # macOS: run at login, so goose outside honk can share it
+honk proxy status                 # usage vs limits, model weights
+```
+
+Point other goose instances at it with `OPENAI_HOST=http://127.0.0.1:8787`. In honk,
+`/proxy` shows the same table, and `Ctrl+O` lists each model's credit weights.
 
 ## Configuration
 
