@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, ClassVar
+from typing import TYPE_CHECKING, ClassVar, cast
 
 from textual.binding import Binding, BindingType
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
-from textual.widgets import Button, Static
+from textual.widgets import Button, Checkbox, Input, OptionList, Static
+from textual.widgets.option_list import Option
 
 from honk.tui.permission_detail import build_detail
 
@@ -154,3 +156,133 @@ class PermissionScreen(ModalScreen[str | None]):
 
     def action_dismiss_none(self) -> None:
         self.dismiss(None)
+
+
+@dataclass(frozen=True, slots=True)
+class ModelChoice:
+    value: str
+    name: str
+    description: str | None = None
+
+
+def model_choices(option: object) -> list[ModelChoice]:
+    """Flatten an ACP select config option (plain or grouped) into choices."""
+    out: list[ModelChoice] = []
+    items: list[object] = list(getattr(option, "options", None) or [])
+    for item in items:
+        nested: object = getattr(item, "options", None)
+        group: list[object] = cast("list[object]", nested) if isinstance(nested, list) else [item]
+        for choice in group:
+            value: object = getattr(choice, "value", None)
+            if isinstance(value, str):
+                name: object = getattr(choice, "name", None) or value
+                desc: object = getattr(choice, "description", None)
+                out.append(ModelChoice(value, str(name), desc if isinstance(desc, str) else None))
+    return out
+
+
+class ModelPickerScreen(ModalScreen[str | None]):
+    """Pick the agent's model without touching the prompt being typed (#25).
+
+    Type to filter, Enter or click to choose, Esc to cancel.
+    """
+
+    BINDINGS: ClassVar[list[BindingType]] = [Binding("escape", "dismiss_none", "Cancel")]
+
+    def __init__(self, choices: list[ModelChoice], current: str | None) -> None:
+        super().__init__(classes="model-picker-screen")
+        self.choices = choices
+        self.current = current
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="model-dialog"):
+            yield Static("Switch model", id="model-heading")
+            yield Input(placeholder="type to filter…", id="model-filter")
+            yield OptionList(id="model-list")
+
+    def on_mount(self) -> None:
+        self._populate("")
+        self.query_one("#model-filter", Input).focus()
+
+    def _populate(self, query: str) -> None:
+        options = self.query_one("#model-list", OptionList)
+        options.clear_options()
+        q = query.casefold()
+        highlight = 0
+        for choice in self.choices:
+            haystack = f"{choice.value} {choice.name} {choice.description or ''}".casefold()
+            if q and q not in haystack:
+                continue
+            marker = "● " if choice.value == self.current else "  "
+            label = f"{marker}{choice.name}"
+            if choice.name != choice.value:
+                label += f"  ({choice.value})"
+            if choice.description:
+                label += f" — {choice.description}"
+            if choice.value == self.current:
+                highlight = options.option_count
+            options.add_option(Option(label, id=choice.value))
+        if options.option_count:
+            options.highlighted = highlight
+
+    def on_input_changed(self, event: Input.Changed) -> None:
+        self._populate(event.value)
+
+    def on_input_submitted(self, _: Input.Submitted) -> None:
+        options = self.query_one("#model-list", OptionList)
+        if options.highlighted is not None and options.option_count:
+            self.dismiss(options.get_option_at_index(options.highlighted).id)
+
+    def on_key(self, event: events.Key) -> None:
+        # Arrow keys move through the list while typing in the filter box.
+        if event.key in ("up", "down"):
+            options = self.query_one("#model-list", OptionList)
+            if event.key == "up":
+                options.action_cursor_up()
+            else:
+                options.action_cursor_down()
+            event.stop()
+
+    def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
+        self.dismiss(event.option.id)
+
+    def action_dismiss_none(self) -> None:
+        self.dismiss(None)
+
+
+@dataclass(frozen=True, slots=True)
+class QuitDecision:
+    quit: bool
+    dont_ask_again: bool = False
+
+
+class QuitScreen(ModalScreen[QuitDecision]):
+    """Confirm quitting (Ctrl+D on an empty prompt, #25). Y/Enter quit, N/Esc stay."""
+
+    BINDINGS: ClassVar[list[BindingType]] = [
+        Binding("escape,n", "stay", "Stay"),
+        Binding("y", "quit_now", "Quit"),
+    ]
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="quit-dialog"):
+            yield Static("Quit honk?", id="quit-heading")
+            yield Checkbox("Don't ask again", id="quit-dont-ask")
+            with Horizontal(id="quit-buttons"):
+                yield Button("Quit", id="quit-yes", variant="error")
+                yield Button("Stay", id="quit-no")
+
+    def on_mount(self) -> None:
+        self.query_one("#quit-yes", Button).focus()
+
+    def _decision(self, *, quit_now: bool) -> QuitDecision:
+        return QuitDecision(quit_now, self.query_one("#quit-dont-ask", Checkbox).value)
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        self.dismiss(self._decision(quit_now=event.button.id == "quit-yes"))
+
+    def action_quit_now(self) -> None:
+        self.dismiss(self._decision(quit_now=True))
+
+    def action_stay(self) -> None:
+        self.dismiss(QuitDecision(quit=False))

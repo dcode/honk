@@ -5,6 +5,10 @@
 
 ## Where I left off
 
+- _2026-11-30_ — Security chain (#8, #6, #10, #11) merged. #25: `Ctrl+O`/palette model picker
+  that keeps the typed prompt, Shift+Enter newline, Ctrl+D quit with "Don't ask again"
+  (stored in `$HONK_STATE_DIR`/platform state dir, `honk/prefs.py`). Next: #24, the local
+  rate-limit proxy (RPM, TPM, concurrency, rolling-24h credits; weights from `/v1/models`).
 - _2026-11-29_ — Security chain for #11 done as stacked PRs, all awaiting review/merge:
   #8 `[client]` capability toggles (dcode/honk#20) → #6 un-truncated permission dialog
   (dcode/honk#21) → #10 Standing Grants + `/permissions` (dcode/honk#22, based on #21) →

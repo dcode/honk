@@ -111,7 +111,9 @@ class CommandRouter:
             table.add_row(f"/{c.name}", f"[agent] {c.description}")
         table.add_row("@path", "Attach a file or directory to the prompt")
         table.add_row("Esc", "Cancel the running turn")
-        table.add_row("Ctrl+J", "Insert a newline")
+        table.add_row("Shift+Enter", "Insert a newline (also Alt+Enter, Ctrl+J)")
+        table.add_row("Ctrl+O", "Switch model (also in the Ctrl+P palette)")
+        table.add_row("Ctrl+D", "Quit, on an empty prompt")
         await self.show(table)
 
     async def cmd_quit(self, _: list[str]) -> None:

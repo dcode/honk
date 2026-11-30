@@ -263,11 +263,17 @@ class PlanWidget(Static):
 
 
 class PromptInput(TextArea):
-    """Multi-line input. Enter submits; Ctrl+J / Alt+Enter insert a newline."""
+    """Multi-line input.
+
+    Enter submits; Shift+Enter, Alt+Enter or Ctrl+J insert a newline (Shift+Enter
+    only where the terminal reports it distinctly). Ctrl+D on an empty prompt asks
+    to quit; otherwise it deletes forward as usual.
+    """
 
     BINDINGS: ClassVar[list[BindingType]] = [
         Binding("enter", "submit", "Send", show=True, priority=True),
-        Binding("ctrl+j,alt+enter", "newline", "Newline", show=False, priority=True),
+        Binding("shift+enter,alt+enter,ctrl+j", "newline", "Newline", show=False, priority=True),
+        Binding("ctrl+d", "ctrl_d", "Quit (empty prompt)", show=False, priority=True),
         Binding("up", "history_prev", show=False),
         Binding("down", "history_next", show=False),
     ]
@@ -276,6 +282,9 @@ class PromptInput(TextArea):
         def __init__(self, value: str) -> None:
             super().__init__()
             self.value = value
+
+    class QuitRequested(Message):
+        """Ctrl+D on an empty prompt."""
 
     def __init__(self, **kwargs: Any) -> None:
         super().__init__(soft_wrap=True, show_line_numbers=False, tab_behavior="focus", **kwargs)
@@ -293,6 +302,12 @@ class PromptInput(TextArea):
 
     def action_newline(self) -> None:
         self.insert("\n")
+
+    def action_ctrl_d(self) -> None:
+        if self.text:
+            self.action_delete_right()
+        else:
+            self.post_message(self.QuitRequested())
 
     def action_history_prev(self) -> None:
         if self.cursor_location[0] != 0 or not self.prompt_history:
