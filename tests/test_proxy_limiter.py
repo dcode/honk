@@ -147,19 +147,17 @@ async def test_ledger_survives_restart(tmp_path: Path) -> None:
     ledger.close()
 
     clock.now += 60
-    again = Limiter(
-        {"daily_credits": 1000},
-        ledger=CreditLedger(tmp_path / "ledger.sqlite"),
-        clock=clock,
-        sleep=clock.sleep,
-    )
+    reopened = CreditLedger(tmp_path / "ledger.sqlite")
+    again = Limiter({"daily_credits": 1000}, ledger=reopened, clock=clock, sleep=clock.sleep)
     assert again.credit_window.total(clock.now) == 700
     with pytest.raises(DailyLimitError):
         await again.admit(tokens=0, credits=400)
+    reopened.close()
 
     clock.now += DAY_SECONDS
     later = CreditLedger(tmp_path / "ledger.sqlite")
     assert later.window(clock.now) == []  # pruned after 24h
+    later.close()
 
 
 # ------------------------------------------------------------------ concurrency
