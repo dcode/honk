@@ -615,3 +615,24 @@ async def test_no_always_option_without_tool_name(config: Config, workspace: Pat
         assert not app.screen.query("#permission-always")
         await pilot.press("1")
         await wait_for(pilot, lambda: not app.busy)
+
+
+async def test_local_confirmation_for_direct_write(config: Config, workspace: Path) -> None:
+    """#11: an unannounced fs/write_text_file gets honk's own dialog, with a diff."""
+    app = make_app(config, workspace)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await wait_for(pilot, lambda: app.ready)
+        target = workspace / "main.py"
+        await submit(pilot, f"write {target}")
+        await wait_for(pilot, lambda: isinstance(app.screen, PermissionScreen))
+        screen = app.screen
+        assert isinstance(screen, PermissionScreen)
+        text = screen.detail_text
+        assert "-print('hi')" in text
+        assert "+hello" in text
+        assert f"Agent's description: Write {target}" in text
+        labels = [str(b.label) for b in screen.query(Button)]
+        assert labels == ["1. Allow once", "2. Standing Grant", "3. Deny"]
+        await pilot.press("3")
+        await wait_for(pilot, lambda: "Prompt failed" in notices(app))
+        assert target.read_text() == "print('hi')\n"

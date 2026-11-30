@@ -55,6 +55,7 @@ async def test_fs_roundtrip(
     session: AgentSession, events: RecordingEvents, workspace: Path
 ) -> None:
     target = workspace / "out.txt"
+    events.permission_answer = "allow_once"  # honk's own confirmation for the write (#11)
     await session.prompt(t(f"write {target}"))
     assert target.read_text() == "hello"
     events.updates.clear()
@@ -63,6 +64,7 @@ async def test_fs_roundtrip(
 
 
 async def test_terminal(session: AgentSession, events: RecordingEvents) -> None:
+    events.permission_answer = "allow_once"  # honk's own confirmation (#11)
     await session.prompt(t("term python3 -c print(7)"))
     assert "exit=0 out=7" in events.text()
 

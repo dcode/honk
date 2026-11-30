@@ -56,7 +56,10 @@ def test_advertised_capabilities(fs: FsMode, terminal: bool, read: bool, write: 
 
 def _client(workspace: Path, events: RecordingEvents, fs: FsMode, *, terminal: bool) -> HonkClient:
     cfg = Config(client=ClientConfig(fs=fs, terminal=terminal))
-    return HonkClient(cfg, workspace, events)
+    client = HonkClient(cfg, workspace, events)
+    client.begin_turn()  # capability checks are separate from the Active-Turn gate (#11)
+    events.permission_answer = "allow_once"
+    return client
 
 
 async def _rejected(coro: object, method: str) -> None:

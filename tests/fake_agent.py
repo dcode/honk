@@ -7,6 +7,8 @@ Run as: ``python tests/fake_agent.py``. Behaviour is keyed off the prompt text:
 * ``permission``       -> asks for permission, reports the chosen option
 * ``permission-big``   -> same, with a long payload hiding the real command at the end
 * ``write <path>``     -> writes "hello" to <path> via client fs/write_text_file
+* ``perm-write <path>`` -> tool_call + sparse permission request, then the write
+                          (``-mismatch``: writes other content; ``-twice``: writes twice)
 * ``read <path>``      -> reads <path> via fs/read_text_file and echoes it
 * ``term <cmd...>``    -> runs a command through the client terminal API
 * ``stream <n>``       -> streams n tiny chunks back-to-back
@@ -315,6 +317,38 @@ class FakeAgent:
             )
             outcome = resp.outcome
             await self.say(sid, f"outcome={getattr(outcome, 'option_id', outcome.outcome)}")
+        elif cmd in ("perm-write", "perm-write-mismatch", "perm-write-twice"):
+            # Like goose: announce the tool call, ask with a sparse request (id only),
+            # then perform it through the client fs API.
+            await c.session_update(
+                sid,
+                ToolCallStart(
+                    session_update="tool_call",
+                    tool_call_id="w1",
+                    title="Write file",
+                    name="developer__text_editor",
+                    kind="edit",
+                    status="pending",
+                    locations=[ToolCallLocation(path=rest)],
+                    raw_input={"path": rest, "content": "approved"},
+                ),
+            )
+            resp = await c.request_permission(
+                session_id=sid,
+                tool_call=ToolCallUpdate(tool_call_id="w1"),
+                options=[
+                    PermissionOption(option_id="yes", name="Allow", kind="allow_once"),
+                    PermissionOption(option_id="no", name="Deny", kind="reject_once"),
+                ],
+            )
+            if getattr(resp.outcome, "option_id", None) != "yes":
+                await self.say(sid, "not allowed")
+                return PromptResponse(stop_reason="end_turn")
+            content = "something else" if cmd == "perm-write-mismatch" else "approved"
+            await c.write_text_file(session_id=sid, path=rest, content=content)
+            if cmd == "perm-write-twice":
+                await c.write_text_file(session_id=sid, path=rest, content=content)
+            await self.say(sid, "wrote")
         elif cmd == "write":
             await c.write_text_file(session_id=sid, path=rest, content="hello")
             await self.say(sid, "wrote")
