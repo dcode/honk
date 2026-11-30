@@ -4,24 +4,32 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import shlex
 import time
 from pathlib import Path
-from typing import TYPE_CHECKING, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar
 
 from rich.text import Text
 from textual import on, work
-from textual.app import App, ComposeResult
+from textual.app import App, ComposeResult, SystemCommand
 from textual.binding import Binding, BindingType
 from textual.containers import VerticalScroll
 from textual.widgets import Footer, Static
 
+from honk import prefs
 from honk.agent.apps import parse_mcp_app
 from honk.agent.client import PermissionDecision
 from honk.agent.prompt import build_prompt
 from honk.agent.session import AgentSession, AgentStartError
 from honk.ide import EditorSnapshot, collect_context, open_in_editor
 from honk.tui.commands import CommandRouter
-from honk.tui.screens import PermissionScreen
+from honk.tui.screens import (
+    ModelPickerScreen,
+    PermissionScreen,
+    QuitDecision,
+    QuitScreen,
+    model_choices,
+)
 from honk.tui.widgets import (
     AgentMessage,
     PlanWidget,
@@ -33,9 +41,10 @@ from honk.tui.widgets import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterable
 
     from acp.schema import AvailableCommand, PermissionOption, ToolCallUpdate
+    from textual.screen import Screen
     from textual.widget import Widget
 
     from honk.agent.apps import McpApp
@@ -45,6 +54,7 @@ if TYPE_CHECKING:
 
     type SessionFactory = Callable[[Config, Path, ClientEvents], AgentSession]
 
+SKIP_QUIT_CONFIRM = "skip_quit_confirm"
 SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 CONTEXT_REFRESH_SECONDS = 5.0
 
@@ -68,6 +78,7 @@ class HonkApp(App[None]):
         Binding("ctrl+c", "ctrl_c", "Cancel/Quit", show=False, priority=True),
         Binding("ctrl+l", "clear_transcript", "Clear", show=True),
         Binding("ctrl+t", "toggle_thoughts", "Thoughts", show=True),
+        Binding("ctrl+o", "pick_model", "Model", show=True),
     ]
 
     def __init__(
@@ -441,6 +452,55 @@ class HonkApp(App[None]):
         await self.transcript.remove_children()
         self._tools.clear()
         self._plan = None
+
+    # ------------------------------------------------------------- model picker
+    def model_option(self) -> object | None:
+        return next(
+            (o for o in self.session.config_options if getattr(o, "category", None) == "model"),
+            None,
+        )
+
+    def action_pick_model(self) -> None:
+        """Switch model without touching the prompt being typed (#25)."""
+        option = self.model_option()
+        choices = model_choices(option) if option is not None else []
+        if not choices:
+            self.notify("This agent doesn't offer a model choice over ACP.", severity="warning")
+            return
+        current = getattr(option, "current_value", None)
+
+        def _chosen(value: str | None) -> None:
+            if value and value != current:
+                # Same path as /model: runs in a worker, never blocks typing.
+                self.run_command(f"/model {shlex.quote(value)}")
+
+        self.push_screen(
+            ModelPickerScreen(choices, current if isinstance(current, str) else None),
+            callback=_chosen,
+        )
+
+    def get_system_commands(self, screen: Screen[Any]) -> Iterable[SystemCommand]:
+        yield from super().get_system_commands(screen)  # pyright: ignore[reportUnknownMemberType]
+        yield SystemCommand(
+            "Switch model", "Choose the agent's model (Ctrl+O)", self.action_pick_model
+        )
+
+    # --------------------------------------------------------------- quitting
+    @on(PromptInput.QuitRequested)
+    def request_quit(self) -> None:
+        """Ctrl+D on an empty prompt: confirm unless turned off (#25)."""
+        if not self.config.ui.confirm_quit or prefs.get_bool(SKIP_QUIT_CONFIRM):
+            self.run_worker(self.action_quit(), group="quit")
+            return
+
+        def _decided(decision: QuitDecision | None) -> None:
+            if decision is None or not decision.quit:
+                return
+            if decision.dont_ask_again:
+                prefs.set_value(SKIP_QUIT_CONFIRM, True)
+            self.run_worker(self.action_quit(), group="quit")
+
+        self.push_screen(QuitScreen(), callback=_decided)
 
     def action_toggle_thoughts(self) -> None:
         self.show_thoughts = not self.show_thoughts

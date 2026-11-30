@@ -144,3 +144,45 @@ PermissionScreen {
 #permission-buttons Button {
     margin-right: 1;
 }
+
+ModelPickerScreen, QuitScreen {
+    align: center middle;
+}
+
+#model-dialog {
+    width: 80%;
+    max-width: 90;
+    height: auto;
+    max-height: 80%;
+    padding: 1 2;
+    border: thick $accent;
+    background: $surface;
+}
+
+#model-heading, #quit-heading {
+    text-style: bold;
+    margin-bottom: 1;
+}
+
+#model-list {
+    height: auto;
+    max-height: 20;
+    margin-top: 1;
+}
+
+#quit-dialog {
+    width: 44;
+    height: auto;
+    padding: 1 2;
+    border: thick $warning;
+    background: $surface;
+}
+
+#quit-buttons {
+    height: auto;
+    margin-top: 1;
+}
+
+#quit-buttons Button {
+    margin-right: 1;
+}

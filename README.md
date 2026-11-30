@@ -39,7 +39,9 @@ honk init-config         # write a commented example config
 | Key | Action |
 |---|---|
 | `Enter` | send |
-| `Ctrl+J` / `Alt+Enter` | newline |
+| `Shift+Enter` / `Alt+Enter` / `Ctrl+J` | newline (Shift+Enter needs a terminal that reports it, e.g. kitty, WezTerm, Ghostty, iTerm2 with CSI u) |
+| `Ctrl+O` | switch model (keeps what you've typed); also "Switch model" in the `Ctrl+P` palette |
+| `Ctrl+D` | quit, on an empty prompt (asks first; tick "Don't ask again" or set `[ui] confirm_quit = false`) |
 | `↑` / `↓` (on first/last line) | prompt history |
 | `Esc` | cancel the running turn |
 | `Ctrl+C` | cancel turn; twice to quit |

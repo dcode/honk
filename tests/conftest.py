@@ -19,6 +19,7 @@ def _isolate(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.Monke
     """Keep config/log dirs out of the real home directory."""
     home = tmp_path_factory.mktemp("home")
     monkeypatch.setenv("HONK_CONFIG", str(home / "config.toml"))
+    monkeypatch.setenv("HONK_STATE_DIR", str(home / "state"))
     monkeypatch.setattr("honk.config.log_dir", lambda: home / "logs")
     monkeypatch.setattr("honk.agent.session.log_dir", lambda: home / "logs")
 

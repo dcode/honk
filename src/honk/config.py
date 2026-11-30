@@ -97,6 +97,8 @@ class UiConfig(_Section):
     """Run inline (below the shell prompt, keeps scrollback) instead of full-screen."""
     show_thoughts: bool = True
     theme: str | None = None
+    confirm_quit: bool = True
+    """Ask before quitting with Ctrl+D (the dialog's "Don't ask again" also turns it off)."""
 
 
 class Config(_Section):
@@ -166,4 +168,5 @@ open_edited_files = false
 [ui]
 inline = false
 show_thoughts = true
+confirm_quit = true        # ask before Ctrl+D quits honk
 """
