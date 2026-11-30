@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import itertools
 import logging
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -27,6 +28,7 @@ from acp.schema import (
     CurrentModeUpdate,
     DeniedOutcome,
     EnvVariable,
+    FileEditToolCallContent,
     KillTerminalResponse,
     PermissionOption,
     ReadTextFileResponse,
@@ -38,6 +40,7 @@ from acp.schema import (
     SessionUpdateNotice,
     TerminalExitStatus,
     TerminalOutputResponse,
+    ToolCallLocation,
     ToolCallProgress,
     ToolCallStart,
     ToolCallUpdate,
@@ -47,6 +50,14 @@ from acp.schema import (
     WriteTextFileResponse,
 )
 
+from honk.agent.approvals import (
+    EditTarget,
+    PriorApprovals,
+    ToolCallTracker,
+    current_text,
+    exec_target,
+    targets_for,
+)
 from honk.agent.grants import GrantStore, grant_for
 from honk.agent.terminals import TerminalError, TerminalManager
 
@@ -56,6 +67,13 @@ if TYPE_CHECKING:
     from honk.config import Config
 
 log = logging.getLogger(__name__)
+
+# What honk offers when it asks about a client RPC itself (#11).
+LOCAL_OPTIONS = [
+    PermissionOption(option_id="allow_once", name="Allow once", kind="allow_once"),
+    PermissionOption(option_id="allow_always", name="Standing Grant", kind="allow_always"),
+    PermissionOption(option_id="reject_once", name="Deny", kind="reject_once"),
+]
 
 # Cooperative scheduling for the session/update consumer (see _pump_updates).
 UPDATE_SLICE_SECONDS = 0.012
@@ -179,6 +197,9 @@ class HonkClient:
             yolo=config.permissions.yolo,
         )
         self.turn_active = False
+        self.tracker = ToolCallTracker()
+        self.approvals = PriorApprovals()
+        self._local_ids = itertools.count(1)
         self.agent: Agent | None = None
         self._updates: asyncio.Queue[tuple[str, SessionUpdate]] = asyncio.Queue()
         self._pump_task: asyncio.Task[None] | None = None
@@ -192,6 +213,8 @@ class HonkClient:
         # The SDK runs each notification in its own task, so handlers that await
         # (e.g. streaming markdown) would interleave and reorder chunks. Enqueue
         # synchronously -- before any await -- and apply in order from one consumer.
+        if update.session_update in ("tool_call", "tool_call_update") and self.turn_active:
+            self.tracker.observe(update)  # type: ignore[arg-type]
         self._updates.put_nowait((session_id, update))
         self._received += 1
         if self._pump_task is None or self._pump_task.done():
@@ -244,7 +267,10 @@ class HonkClient:
         options: list[PermissionOption],
         **_: Any,
     ) -> RequestPermissionResponse:
+        # Judge (and show) the request with everything the agent said about this call.
+        tool_call = self.tracker.merged(tool_call)
         if (auto := self.policy.auto_option(tool_call, options)) is not None:
+            self.approvals.add(targets_for(tool_call, self.workspace))
             return RequestPermissionResponse(
                 outcome=AllowedOutcome(outcome="selected", option_id=auto)
             )
@@ -259,16 +285,50 @@ class HonkClient:
         if chosen is None:
             return RequestPermissionResponse(outcome=DeniedOutcome(outcome="cancelled"))
         wire = self.policy.record(tool_call, chosen, options)
+        if chosen.kind in ("allow_once", "allow_always"):
+            # One client RPC with exactly this effect may now proceed unprompted.
+            self.approvals.add(targets_for(tool_call, self.workspace))
         return RequestPermissionResponse(outcome=AllowedOutcome(outcome="selected", option_id=wire))
+
+    async def _authorize_locally(self, tool_call: ToolCallUpdate, method: str) -> None:
+        """honk's own authorization for a client RPC (ADR-0001, #11).
+
+        Allowed by policy (auto_approve, Standing Grant, --yolo) or by the user in the
+        permission dialog; otherwise the RPC fails with ``invalid_params``.
+        """
+        if self.policy.auto_option(tool_call, LOCAL_OPTIONS) is None:
+            shown = self.policy.offerable(tool_call, LOCAL_OPTIONS)
+            note = (
+                self.policy.always_note(tool_call)
+                if any(o.kind == "allow_always" for o in shown)
+                else None
+            )
+            decision = await self.events.ask_permission(tool_call, shown, always_note=note)
+            chosen = next((o for o in shown if o.option_id == decision.option_id), None)
+            if chosen is None or chosen.kind not in ("allow_once", "allow_always"):
+                raise RequestError.invalid_params({"method": method, "reason": "denied by user"})
+            self.policy.record(tool_call, chosen, LOCAL_OPTIONS)
+        # The Turn may have ended (or been cancelled) while the user was deciding.
+        self._require_turn(method)
+
+    def _local_call(self, **fields: Any) -> ToolCallUpdate:
+        return ToolCallUpdate(tool_call_id=f"honk-local-{next(self._local_ids)}", **fields)
 
     # ------------------------------------------------------------- Turns
     def begin_turn(self) -> None:
         self.turn_active = True
 
     def end_turn(self) -> None:
-        """Called when a Turn ends: expires Turn-scoped Standing Grants."""
+        """Called when a Turn ends: expires Turn-scoped grants, approvals and tracking."""
         self.turn_active = False
         self.policy.grants.end_turn()
+        self.tracker.clear()
+        self.approvals.clear()
+
+    def _require_turn(self, method: str) -> None:
+        """Active-Turn gate (#11): no acting client RPC outside a Turn."""
+        if not self.turn_active:
+            raise RequestError.invalid_params({"method": method, "reason": "no active Turn"})
 
     # --------------------------------------------------------------- fs/*
     def _require(self, capability: str, method: str) -> None:
@@ -304,6 +364,7 @@ class HonkClient:
         **_: Any,
     ) -> ReadTextFileResponse:
         self._require("fs_read", "fs/read_text_file")
+        self._require_turn("fs/read_text_file")
         resolved = self._check_path(path)
         try:
             text = resolved.read_text(encoding="utf-8", errors="replace")
@@ -326,7 +387,31 @@ class HonkClient:
         **_: Any,
     ) -> WriteTextFileResponse:
         self._require("fs_write", "fs/write_text_file")
+        self._require_turn("fs/write_text_file")
         resolved = self._check_path(path)
+        if not self.approvals.consume(EditTarget(resolved, content)):
+            await self._authorize_locally(
+                self._local_call(
+                    kind="edit",
+                    name="fs/write_text_file",
+                    title=f"Write {resolved}",
+                    locations=[ToolCallLocation(path=str(resolved))],
+                    raw_input={
+                        "path": str(resolved),
+                        "bytes": len(content.encode("utf-8")),
+                        "replaces_existing_file": resolved.exists(),
+                    },
+                    content=[
+                        FileEditToolCallContent(
+                            type="diff",
+                            path=str(resolved),
+                            old_text=current_text(resolved),
+                            new_text=content,
+                        )
+                    ],
+                ),
+                "fs/write_text_file",
+            )
         try:
             resolved.parent.mkdir(parents=True, exist_ok=True)
             resolved.write_text(content, encoding="utf-8")
@@ -347,7 +432,25 @@ class HonkClient:
         **_: Any,
     ) -> CreateTerminalResponse:
         self._require("terminal", "terminal/create")
+        self._require_turn("terminal/create")
         workdir = self._check_path(cwd) if cwd else self.workspace
+        env_pairs = [(e.name, e.value) for e in env or []]
+        if not self.approvals.consume(exec_target(command, args, workdir, env_pairs)):
+            await self._authorize_locally(
+                self._local_call(
+                    kind="execute",
+                    name="terminal/create",
+                    title=f"Run {' '.join([command, *(args or [])])}",
+                    locations=[ToolCallLocation(path=str(workdir))],
+                    raw_input={
+                        "command": command,
+                        "args": list(args or []),
+                        "cwd": str(workdir),
+                        "env": dict(env_pairs),
+                    },
+                ),
+                "terminal/create",
+            )
         try:
             term = await self.terminals.create(
                 command,

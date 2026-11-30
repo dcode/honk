@@ -142,6 +142,8 @@ async def test_execute_grants_end_with_the_turn(workspace: Path, events: Recordi
 
 async def test_fs_read_write(workspace: Path, events: RecordingEvents) -> None:
     client = HonkClient(Config(), workspace, events)
+    client.begin_turn()
+    events.permission_answer = "allow_once"
     target = workspace / "sub" / "new.txt"
     await client.write_text_file("s", str(target), "a\nb\nc\nd\n")
     assert events.written == [target]
@@ -152,6 +154,8 @@ async def test_fs_read_write(workspace: Path, events: RecordingEvents) -> None:
 
 async def test_fs_errors(workspace: Path, events: RecordingEvents, tmp_path: Path) -> None:
     client = HonkClient(Config(), workspace, events)
+    client.begin_turn()
+    events.permission_answer = "allow_once"
     with pytest.raises(RequestError):
         await client.read_text_file("s", "relative.txt")
     with pytest.raises(RequestError):
@@ -166,11 +170,13 @@ async def test_fs_errors(workspace: Path, events: RecordingEvents, tmp_path: Pat
     outside = tmp_path / "outside.txt"
     outside.write_text("ok")
     lax = HonkClient(Config(fs=FsConfig(allow_outside_workspace=True)), workspace, events)
+    lax.begin_turn()
     assert (await lax.read_text_file("s", str(outside))).content == "ok"
 
 
 async def test_terminal_methods(workspace: Path, events: RecordingEvents) -> None:
     client = HonkClient(Config(permissions=PermissionsConfig(yolo=True)), workspace, events)
+    client.begin_turn()
     r = await client.create_terminal(
         "s",
         sys.executable,
