@@ -156,6 +156,10 @@ def launchd_plist(config_path: Path) -> bytes:
     return plistlib.dumps(payload)
 
 
+def _gui_domain() -> str:
+    return f"gui/{os.getuid()}"  # macOS only; callers check sys.platform first
+
+
 def _launchctl(*args: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(["launchctl", *args], capture_output=True, text=True, check=False)
 
@@ -172,7 +176,7 @@ def cmd_install_launchd(args: argparse.Namespace, console: Console) -> int:
     path.parent.mkdir(parents=True, exist_ok=True)
     log_dir().mkdir(parents=True, exist_ok=True)
     path.write_bytes(plist)
-    domain = f"gui/{os.getuid()}"
+    domain = _gui_domain()
     _launchctl("bootout", f"{domain}/{LAUNCHD_LABEL}")  # replace a running copy
     result = _launchctl("bootstrap", domain, str(path))
     if result.returncode != 0:
@@ -187,7 +191,7 @@ def cmd_uninstall_launchd(console: Console) -> int:
         console.print("[red]launchd is macOS only[/red]")
         return 2
     path = launchd_plist_path()
-    _launchctl("bootout", f"gui/{os.getuid()}/{LAUNCHD_LABEL}")
+    _launchctl("bootout", f"{_gui_domain()}/{LAUNCHD_LABEL}")
     path.unlink(missing_ok=True)
     console.print(f"removed {path}")
     return 0

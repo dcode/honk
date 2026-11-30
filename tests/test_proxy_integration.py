@@ -180,6 +180,7 @@ def test_launchd(
 
     monkeypatch.setattr(sys, "platform", "darwin")
     monkeypatch.setattr(proxy_cli, "_launchctl", launchctl)
+    monkeypatch.setattr(proxy_cli, "_gui_domain", lambda: "gui/501")  # no getuid on Windows
     monkeypatch.setattr(proxy_cli.Path, "home", lambda: tmp_path)
     assert cli.main(["proxy", "install-launchd"]) == 0
     assert proxy_cli.launchd_plist_path().exists()
