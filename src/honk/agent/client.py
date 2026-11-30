@@ -47,6 +47,7 @@ from acp.schema import (
     WriteTextFileResponse,
 )
 
+from honk.agent.grants import GrantStore, grant_for
 from honk.agent.terminals import TerminalError, TerminalManager
 
 if TYPE_CHECKING:
@@ -92,7 +93,11 @@ class ClientEvents(Protocol):
     async def on_session_update(self, session_id: str, update: SessionUpdate) -> None: ...
 
     async def ask_permission(
-        self, tool_call: ToolCallUpdate, options: list[PermissionOption]
+        self,
+        tool_call: ToolCallUpdate,
+        options: list[PermissionOption],
+        *,
+        always_note: str | None = None,
     ) -> PermissionDecision: ...
 
     def on_file_written(self, path: Path) -> None: ...
@@ -102,31 +107,62 @@ class ClientEvents(Protocol):
 
 @dataclass(slots=True)
 class PermissionPolicy:
+    """Decides what is approved without asking, and what "Always" means (#10).
+
+    Whatever honk approves on the user's behalf goes to the agent as the agent's
+    ``allow_once`` option, so the agent never records a rule of its own; honk's
+    Standing Grants are the only "always", and they're visible and revocable.
+    """
+
     auto_kinds: frozenset[str]
+    cwd: Path
     yolo: bool = False
-    always_allowed: set[str] = field(default_factory=set[str])
-    """Tool identities the user picked "allow always" for, this session."""
+    grants: GrantStore = field(default_factory=GrantStore)
 
     @staticmethod
-    def key(tool_call: ToolCallUpdate) -> str:
-        return f"{tool_call.kind or 'other'}:{tool_call.name or tool_call.title or ''}"
+    def once_option(options: list[PermissionOption]) -> str | None:
+        return next((o.option_id for o in options if o.kind == "allow_once"), None)
 
     def auto_option(self, tool_call: ToolCallUpdate, options: list[PermissionOption]) -> str | None:
-        allow = [o for o in options if o.kind in ("allow_once", "allow_always")]
-        if not allow:
-            return None
+        once = self.once_option(options)
+        if once is None:
+            return None  # never auto-answer with allow_always: the agent would persist it
         if (
             self.yolo
             or (tool_call.kind or "other") in self.auto_kinds
-            or self.key(tool_call) in self.always_allowed
+            or self.grants.find(tool_call, self.cwd) is not None
         ):
-            # Prefer allow_once so the agent does not persist a rule on our behalf.
-            return min(allow, key=lambda o: o.kind != "allow_once").option_id
+            return once
         return None
 
-    def remember(self, tool_call: ToolCallUpdate, option: PermissionOption | None) -> None:
-        if option is not None and option.kind == "allow_always":
-            self.always_allowed.add(self.key(tool_call))
+    def offerable(
+        self, tool_call: ToolCallUpdate, options: list[PermissionOption]
+    ) -> list[PermissionOption]:
+        """Options to show: no "Always" when the call can't be granted (no name, etc.)."""
+        if grant_for(tool_call, self.cwd) is not None:
+            return options
+        return [o for o in options if o.kind != "allow_always"]
+
+    def always_note(self, tool_call: ToolCallUpdate) -> str | None:
+        grant = grant_for(tool_call, self.cwd)
+        if grant is None:
+            return None
+        if grant.turn_scoped:
+            return f'⚠ "Always" approves ANY command from {grant.name} until this Turn ends.'
+        return f'"Always" approves {grant.key} {grant.scope}.'
+
+    def record(
+        self,
+        tool_call: ToolCallUpdate,
+        chosen: PermissionOption,
+        options: list[PermissionOption],
+    ) -> str:
+        """Apply the user's choice; returns the option id to send to the agent."""
+        if chosen.kind != "allow_always":
+            return chosen.option_id
+        if (grant := grant_for(tool_call, self.cwd)) is not None:
+            self.grants.add(grant)
+        return self.once_option(options) or chosen.option_id
 
 
 class HonkClient:
@@ -139,8 +175,10 @@ class HonkClient:
         self.terminals = TerminalManager()
         self.policy = PermissionPolicy(
             auto_kinds=frozenset(config.permissions.auto_approve),
+            cwd=self.workspace,
             yolo=config.permissions.yolo,
         )
+        self.turn_active = False
         self.agent: Agent | None = None
         self._updates: asyncio.Queue[tuple[str, SessionUpdate]] = asyncio.Queue()
         self._pump_task: asyncio.Task[None] | None = None
@@ -210,14 +248,27 @@ class HonkClient:
             return RequestPermissionResponse(
                 outcome=AllowedOutcome(outcome="selected", option_id=auto)
             )
-        decision = await self.events.ask_permission(tool_call, options)
-        if decision.option_id is None:
-            return RequestPermissionResponse(outcome=DeniedOutcome(outcome="cancelled"))
-        chosen = next((o for o in options if o.option_id == decision.option_id), None)
-        self.policy.remember(tool_call, chosen)
-        return RequestPermissionResponse(
-            outcome=AllowedOutcome(outcome="selected", option_id=decision.option_id)
+        shown = self.policy.offerable(tool_call, options)
+        note = (
+            self.policy.always_note(tool_call)
+            if any(o.kind == "allow_always" for o in shown)
+            else None
         )
+        decision = await self.events.ask_permission(tool_call, shown, always_note=note)
+        chosen = next((o for o in shown if o.option_id == decision.option_id), None)
+        if chosen is None:
+            return RequestPermissionResponse(outcome=DeniedOutcome(outcome="cancelled"))
+        wire = self.policy.record(tool_call, chosen, options)
+        return RequestPermissionResponse(outcome=AllowedOutcome(outcome="selected", option_id=wire))
+
+    # ------------------------------------------------------------- Turns
+    def begin_turn(self) -> None:
+        self.turn_active = True
+
+    def end_turn(self) -> None:
+        """Called when a Turn ends: expires Turn-scoped Standing Grants."""
+        self.turn_active = False
+        self.policy.grants.end_turn()
 
     # --------------------------------------------------------------- fs/*
     def _require(self, capability: str, method: str) -> None:

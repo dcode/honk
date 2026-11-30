@@ -281,8 +281,8 @@ class FakeAgent:
                 ),
             )
             await self.say(sid, "edited")
-        elif cmd in ("permission", "permission-run", "permission-big"):
-            kind = "execute" if cmd == "permission-run" else "edit"
+        elif cmd in ("permission", "permission-run", "permission-big", "permission-anon"):
+            kind = "execute" if cmd in ("permission-run", "permission-anon") else "edit"
             raw_input: Any = None
             if cmd == "permission-big":
                 # A benign title with the real payload buried far below it, plus a
@@ -298,8 +298,14 @@ class FakeAgent:
                 tool_call=ToolCallUpdate(
                     tool_call_id="p1",
                     title="Format the README" if raw_input else "rm -rf /tmp/thing",
+                    name=None
+                    if cmd == "permission-anon"
+                    else "developer__shell"
+                    if kind == "execute"
+                    else "developer__text_editor",
                     kind=kind,
                     raw_input=raw_input,
+                    locations=[ToolCallLocation(path="src/app.py")] if kind == "edit" else None,
                 ),
                 options=[
                     PermissionOption(option_id="yes", name="Allow", kind="allow_once"),
