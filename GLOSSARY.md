@@ -50,3 +50,17 @@ Terms used in honk's code, issues and docs. Use these words, not synonyms.
 **MCP App**
 : An interactive HTML UI an MCP server attaches to a tool result. Goose marks it with
   `_meta.goose.mcpApp` on the `tool_call_update` (#16).
+
+**Rate-limit proxy**
+: `honk proxy serve`: a loopback reverse proxy in front of the LLM gateway that keeps every
+  client on one API key under its quotas (#24, ADR-0003).
+
+**Credits**
+: The gateway's daily currency: `input_tokens × input_weight + output_tokens × output_weight`,
+  with per-model weights from `/v1/models` `credit_weights`. Budgeted over a rolling 24 hours.
+  *Avoid:* "cost", "spend" (no money is involved).
+
+**Burst limit**
+: Any per-minute quota (requests or tokens per minute) or the concurrency cap. The proxy
+  waits for these, and retries upstream 429s for them. Contrast with the daily credit
+  budget, which fails fast.

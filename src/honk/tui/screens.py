@@ -189,10 +189,17 @@ class ModelPickerScreen(ModalScreen[str | None]):
 
     BINDINGS: ClassVar[list[BindingType]] = [Binding("escape", "dismiss_none", "Cancel")]
 
-    def __init__(self, choices: list[ModelChoice], current: str | None) -> None:
+    def __init__(
+        self,
+        choices: list[ModelChoice],
+        current: str | None,
+        notes: dict[str, str] | None = None,
+    ) -> None:
         super().__init__(classes="model-picker-screen")
         self.choices = choices
         self.current = current
+        self.notes = notes or {}
+        """Extra per-model detail, e.g. credit weights from the proxy (#24)."""
 
     def compose(self) -> ComposeResult:
         with Vertical(id="model-dialog"):
@@ -219,6 +226,8 @@ class ModelPickerScreen(ModalScreen[str | None]):
                 label += f"  ({choice.value})"
             if choice.description:
                 label += f" — {choice.description}"
+            if note := self.notes.get(choice.value):
+                label += f"  [{note}]"
             if choice.value == self.current:
                 highlight = options.option_count
             options.add_option(Option(label, id=choice.value))

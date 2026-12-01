@@ -22,6 +22,7 @@ from honk.agent.client import PermissionDecision
 from honk.agent.prompt import build_prompt
 from honk.agent.session import AgentSession, AgentStartError
 from honk.ide import EditorSnapshot, collect_context, open_in_editor
+from honk.proxy.client import fetch_usage, model_notes, status_line
 from honk.tui.commands import CommandRouter
 from honk.tui.screens import (
     ModelPickerScreen,
@@ -57,6 +58,7 @@ if TYPE_CHECKING:
 SKIP_QUIT_CONFIRM = "skip_quit_confirm"
 SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 CONTEXT_REFRESH_SECONDS = 5.0
+PROXY_REFRESH_SECONDS = 15.0
 
 
 def short_path(path: Path) -> str:
@@ -103,6 +105,8 @@ class HonkApp(App[None]):
         self.busy = False
         self.ready = False
         self.usage: tuple[int, int] | None = None
+        self.proxy_usage: dict[str, Any] | None = None
+        """Last ``/__honk/usage`` snapshot when ``[proxy] enabled`` (#24)."""
         self.session_title: str | None = None
         self.show_thoughts = config.ui.show_thoughts
         self._message: AgentMessage | None = None
@@ -142,6 +146,9 @@ class HonkApp(App[None]):
         if self.config.ide.mode != "off":
             self.set_interval(CONTEXT_REFRESH_SECONDS, self.refresh_context)
             self.refresh_context()
+        if self.config.proxy.enabled:
+            self.set_interval(PROXY_REFRESH_SECONDS, self.refresh_proxy)
+            self.refresh_proxy()
 
     async def mount_entry(self, widget: Widget) -> None:
         await self.transcript.mount(widget)
@@ -171,6 +178,8 @@ class HonkApp(App[None]):
         if self.usage:
             used, size = self.usage
             parts.append(f"ctx {fmt_tokens(used)}/{fmt_tokens(size)}")
+        if self.config.proxy.enabled:
+            parts.append(status_line(self.proxy_usage))
         if self.session_title:
             parts.append(self.session_title)
         if found := self.query("#status-bar"):  # absent during teardown
@@ -203,6 +212,11 @@ class HonkApp(App[None]):
     async def refresh_context(self) -> None:
         self.snapshot = await collect_context(self.cwd, self.config.ide, self.term)
         self._render_context_bar()
+
+    @work(exclusive=True, group="proxy")
+    async def refresh_proxy(self) -> None:
+        self.proxy_usage = await fetch_usage(self.config.proxy.base_url)
+        self.refresh_status()
 
     def _tick_spinner(self) -> None:
         if self._shut_down or not (found := self.query("#spinner")):
@@ -475,7 +489,11 @@ class HonkApp(App[None]):
                 self.run_command(f"/model {shlex.quote(value)}")
 
         self.push_screen(
-            ModelPickerScreen(choices, current if isinstance(current, str) else None),
+            ModelPickerScreen(
+                choices,
+                current if isinstance(current, str) else None,
+                notes=model_notes(self.proxy_usage),
+            ),
             callback=_chosen,
         )
 

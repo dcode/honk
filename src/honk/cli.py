@@ -16,6 +16,7 @@ from honk import __version__
 from honk.config import EXAMPLE_CONFIG, Config, default_config_path, load_config, log_dir
 from honk.environment import detect
 from honk.ide import collect_context
+from honk.proxy import cli as proxy_cli
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -34,6 +35,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("doctor", help="print detected environment and configuration")
     init = sub.add_parser("init-config", help="write an example config file")
     init.add_argument("--force", action="store_true")
+    proxy_cli.add_parser(sub)
     return p
 
 
@@ -73,6 +75,8 @@ def doctor(cfg: Config, cwd: Path, console: Console) -> int:
     t.add_row("badges", ", ".join(term.badges()) or "—")
     t.add_row("editor cli", term.editor_cli or "—")
     t.add_row("ide mode", cfg.ide.mode)
+    if cfg.proxy.enabled:
+        t.add_row("proxy", f"{cfg.proxy.base_url} → {cfg.proxy.upstream or '(no upstream)'}")
     t.add_row("context source", snap.source + (f" ({snap.detail})" if snap.detail else ""))
     t.add_row("active editor", str(snap.active or "—"))
     t.add_row("open editors", str(len(snap.editors)))
@@ -112,6 +116,8 @@ def main(argv: list[str] | None = None) -> int:
             return doctor(cfg, cwd, console)
         case "init-config":
             return init_config(args.force, console)
+        case "proxy":
+            return proxy_cli.run(cfg.proxy, args, console)
         case _:
             pass
 

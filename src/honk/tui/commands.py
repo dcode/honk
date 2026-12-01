@@ -17,6 +17,8 @@ from rich.table import Table
 from rich.text import Text
 
 from honk.ide import collect_context, open_in_editor
+from honk.proxy.client import fetch_usage, fmt_count
+from honk.proxy.client import rows as usage_rows
 from honk.tui.widgets import SystemNotice
 
 if TYPE_CHECKING:
@@ -57,6 +59,7 @@ class CommandRouter:
                 self.cmd_permissions,
             ),
             ("log", "/log", "Show the agent stderr log path", self.cmd_log),
+            ("proxy", "/proxy", "Show rate-limit proxy usage and limits", self.cmd_proxy),
             ("app", "/app [n]", "List interactive MCP Apps from tool results", self.cmd_app),
         ]:
             self.commands[name] = LocalCommand(name, usage, help_, fn)
@@ -323,6 +326,31 @@ class CommandRouter:
             table.add_row("", "(none)", "")
         auto = ", ".join(sorted(policy.auto_kinds)) or "(none)"
         table.caption = f"auto_approve: {auto}" + ("   ⚠ yolo is ON" if policy.yolo else "")
+        await self.show(table)
+
+    async def cmd_proxy(self, _: list[str]) -> None:
+        proxy = self.app.config.proxy
+        if not proxy.enabled:
+            await self.say(
+                "The rate-limit proxy is off. Set [proxy] enabled = true (see honk init-config).",
+                "warning",
+            )
+            return
+        snap = await fetch_usage(proxy.base_url)
+        self.app.proxy_usage = snap
+        self.app.refresh_status()
+        if snap is None:
+            await self.say(
+                f"No proxy answering on {proxy.base_url}. Start it with `honk proxy serve`.",
+                "error",
+            )
+            return
+        table = Table(title=f"proxy {proxy.base_url} → {snap.get('upstream', '?')}", box=None)
+        table.add_column("limit")
+        table.add_column("used", justify="right")
+        table.add_column("of", justify="right")
+        for label, used, limit in usage_rows(snap):
+            table.add_row(label, fmt_count(used), fmt_count(limit) if limit else "—")
         await self.show(table)
 
     async def cmd_log(self, _: list[str]) -> None:
