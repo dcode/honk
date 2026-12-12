@@ -345,9 +345,10 @@ class AttachmentScreen(ModalScreen[AttachChoice | None]):
         for m in self.flagged:
             text.append("⚠ ", style="bold yellow")
             text.append(f"@{m.raw}", style="bold")
-            shown = display_path(m.path, self.cwd)
-            if shown != m.raw:
-                text.append(f"  → {shown}")
+            # Say where it really points unless the user typed exactly that path (a
+            # relative path, "~" or a symlink gets the arrow; a full real path doesn't).
+            if Path(m.raw).expanduser() != m.path:
+                text.append(f"  → {display_path(m.path, self.cwd)}")
             text.append(f"\n    {m.reason}\n", style="yellow")
         if not self.can_embed:
             text.append("\nThe agent doesn't accept embedded files: Embed sends a link too.\n")
