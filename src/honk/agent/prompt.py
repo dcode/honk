@@ -1,4 +1,10 @@
-"""Turn user input plus workspace context into ACP prompt content blocks."""
+"""Turn user input plus workspace context into ACP prompt content blocks.
+
+``@mentions`` are confined to the workspace (#14, VULN-06): a mention is embedded
+automatically only if it resolves, symlinks included, to a non-sensitive path inside
+the workspace. Anything else is *flagged* with a reason; the UI asks before embedding
+it and otherwise sends a ``resource_link`` without reading the file.
+"""
 
 from __future__ import annotations
 
@@ -16,6 +22,8 @@ from acp.schema import (
     TextResourceContents,
 )
 
+from honk.agent.paths import PathClass, PathPolicy
+
 if TYPE_CHECKING:
     from honk.ide.base import EditorSnapshot
 
@@ -23,6 +31,11 @@ type PromptBlock = TextContentBlock | ResourceContentBlock | EmbeddedResourceCon
 
 EMBED_MAX_BYTES = 256 * 1024
 MAX_CONTEXT_FILES = 10
+LINK_ONLY = PromptCapabilities(embedded_context=False)
+
+OUTSIDE_WORKSPACE = "outside the workspace"
+CREDENTIAL_PATH = "credential path"
+PATH_CLASS_REASON = {PathClass.SENSITIVE: "Sensitive Path", PathClass.PROTECTED: "Protected Path"}
 
 # @path, @./path, @"path with spaces". Must start a word so emails don't match.
 _MENTION = re.compile(r"""(?<![\w@])@(?:"(?P<quoted>[^"]+)"|(?P<bare>[^\s"'`,;()]+))""")
@@ -32,6 +45,13 @@ _MENTION = re.compile(r"""(?<![\w@])@(?:"(?P<quoted>[^"]+)"|(?P<bare>[^\s"'`,;()
 class Mention:
     raw: str
     path: Path
+    """Resolved (symlinks followed): what would actually be read."""
+    reason: str | None = None
+    """Why this needs confirmation before embedding; ``None`` embeds automatically."""
+
+    @property
+    def flagged(self) -> bool:
+        return self.reason is not None
 
 
 @dataclass(slots=True)
@@ -40,8 +60,26 @@ class PromptParts:
     mentions: list[Mention] = field(default_factory=list[Mention])
     unresolved: list[str] = field(default_factory=list[str])
 
+    @property
+    def flagged(self) -> list[Mention]:
+        return [m for m in self.mentions if m.flagged]
 
-def parse_mentions(text: str, cwd: Path) -> PromptParts:
+
+def attachment_reason(path: Path, policy: PathPolicy) -> str | None:
+    """Why *path* may not be embedded without asking, or ``None`` if it may (#14)."""
+    reasons: list[str] = []
+    if not policy.contains(path):
+        reasons.append(OUTSIDE_WORKSPACE)
+    if policy.is_credential(path):
+        reasons.append(CREDENTIAL_PATH)
+    elif (cls := policy.classify(path)) is not PathClass.ORDINARY:
+        reasons.append(PATH_CLASS_REASON[cls])
+    return ", ".join(reasons) or None
+
+
+def parse_mentions(text: str, cwd: Path, policy: PathPolicy | None = None) -> PromptParts:
+    """Find ``@mentions`` and classify each existing one against *policy*'s workspace."""
+    policy = policy or PathPolicy(cwd)
     parts = PromptParts(text=text)
     seen: set[Path] = set()
     for m in _MENTION.finditer(text):
@@ -50,10 +88,11 @@ def parse_mentions(text: str, cwd: Path) -> PromptParts:
         candidate = Path(raw).expanduser()
         path = candidate if candidate.is_absolute() else cwd / candidate
         if path.exists():
-            path = path.resolve()
-            if path not in seen:
-                seen.add(path)
-                parts.mentions.append(Mention(raw=raw, path=path))
+            resolved = path.resolve()
+            if resolved not in seen:
+                seen.add(resolved)
+                reason = attachment_reason(path, policy)
+                parts.mentions.append(Mention(raw=raw, path=resolved, reason=reason))
         else:
             parts.unresolved.append(raw)
     return parts
@@ -116,15 +155,28 @@ def build_prompt(
     *,
     snapshot: EditorSnapshot | None = None,
     attach_active: bool = True,
+    parts: PromptParts | None = None,
+    policy: PathPolicy | None = None,
+    embed_flagged: bool = False,
 ) -> tuple[list[PromptBlock], PromptParts]:
-    parts = parse_mentions(text, cwd)
+    """Blocks for one prompt.
+
+    *parts* are the mentions the user was shown (parsed now if omitted). Flagged ones
+    are embedded only with *embed_flagged* (the user chose Embed, or ``--yolo``);
+    otherwise they go as a ``resource_link`` and the file isn't read.
+    """
+    if parts is None:
+        parts = parse_mentions(text, cwd, policy)
     blocks: list[PromptBlock] = []
     if snapshot is not None and (ctx := editor_context_text(snapshot, cwd)):
         blocks.append(TextContentBlock(type="text", text=ctx))
     blocks.append(TextContentBlock(type="text", text=text))
 
     mentioned = {m.path for m in parts.mentions}
-    blocks.extend(resource_for(m.path, caps) for m in parts.mentions)
+    blocks.extend(
+        resource_for(m.path, caps if embed_flagged or not m.flagged else LINK_ONLY)
+        for m in parts.mentions
+    )
     if (
         attach_active
         and snapshot is not None
@@ -133,6 +185,5 @@ def build_prompt(
         and active.is_file()
     ):
         # Always a link (never embedded): the agent can read it if it cares.
-        no_embed = PromptCapabilities(embedded_context=False)
-        blocks.append(resource_for(active, no_embed, description="active editor file"))
+        blocks.append(resource_for(active, LINK_ONLY, description="active editor file"))
     return blocks, parts

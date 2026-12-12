@@ -145,7 +145,7 @@ PermissionScreen {
     margin-right: 1;
 }
 
-ModelPickerScreen, QuitScreen {
+ModelPickerScreen, QuitScreen, AttachmentScreen {
     align: center middle;
 }
 
@@ -184,5 +184,35 @@ ModelPickerScreen, QuitScreen {
 }
 
 #quit-buttons Button {
+    margin-right: 1;
+}
+
+#attach-dialog {
+    width: 90%;
+    max-width: 100;
+    height: auto;
+    max-height: 90%;
+    padding: 1 2;
+    border: thick $warning;
+    background: $surface;
+}
+
+#attach-heading {
+    text-style: bold;
+    color: $warning;
+    margin-bottom: 1;
+}
+
+#attach-detail {
+    height: auto;
+    max-height: 20;
+}
+
+#attach-buttons {
+    height: auto;
+    margin-top: 1;
+}
+
+#attach-buttons Button {
     margin-right: 1;
 }

@@ -237,7 +237,8 @@ class FakeAgent:
                 await self.say(sid, word + " ")
             others = [b for b in prompt if getattr(b, "type", "") != "text"]
             if others:
-                await self.say(sid, f"\n\n[{len(others)} attachments]")
+                kinds = ", ".join(b.type for b in others)
+                await self.say(sid, f"\n\n[{len(others)} attachments: {kinds}]")
             await c.session_update(
                 sid, UsageUpdate(session_update="usage_update", used=1500, size=200000)
             )
