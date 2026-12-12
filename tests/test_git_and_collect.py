@@ -10,7 +10,7 @@ import pytest
 from honk.config import IdeConfig
 from honk.environment import Host, TerminalEnv
 from honk.ide import collect_context, open_in_editor
-from honk.ide.git import modified_files, parse_porcelain_z, repo_root
+from honk.ide.git import common_dir, modified_files, parse_porcelain_z, repo_root
 
 needs_git = pytest.mark.skipif(shutil.which("git") is None, reason="git not installed")
 
@@ -136,3 +136,26 @@ async def test_fsmonitor_hook_is_not_executed(repo: Path) -> None:
     subprocess.run(["git", "config", "core.fsmonitor", str(hook)], cwd=repo, check=True)  # noqa: ASYNC221
     await modified_files(repo)
     assert not marker.exists()
+
+
+@needs_git
+def test_common_dir_is_absolute_and_shared_with_worktrees(repo: Path, tmp_path: Path) -> None:
+    assert common_dir(repo) == repo / ".git"
+    subprocess.run(
+        ["git", "-c", "user.email=t@e.x", "-c", "user.name=t", "commit", "-qam", "x"],
+        cwd=repo,
+        check=True,
+        capture_output=True,
+    )
+    wt = tmp_path / "wt"
+    subprocess.run(["git", "worktree", "add", "-q", str(wt)], cwd=repo, check=True)
+    assert common_dir(wt) == repo / ".git"
+
+
+def test_common_dir_outside_a_repo(tmp_path: Path) -> None:
+    assert common_dir(tmp_path) is None
+
+
+def test_common_dir_without_git(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("shutil.which", lambda _n="": None)
+    assert common_dir(tmp_path) is None

@@ -54,12 +54,15 @@ from honk.agent.approvals import (
     EditTarget,
     PriorApprovals,
     ToolCallTracker,
+    call_paths,
     current_text,
     exec_target,
     targets_for,
 )
 from honk.agent.grants import GrantStore, grant_for
+from honk.agent.paths import PathClass, PathPolicy
 from honk.agent.terminals import TerminalError, TerminalManager
+from honk.config import default_config_path
 
 if TYPE_CHECKING:
     from acp import Agent
@@ -67,6 +70,9 @@ if TYPE_CHECKING:
     from honk.config import Config
 
 log = logging.getLogger(__name__)
+
+# Tool kinds that cannot change a file; every other kind, even unspecified, is path-checked (#13).
+NON_MUTATING_KINDS = frozenset({"read", "search", "think", "fetch", "switch_mode", "execute"})
 
 # What honk offers when it asks about a client RPC itself (#11).
 LOCAL_OPTIONS = [
@@ -141,22 +147,43 @@ class PermissionPolicy:
     def once_option(options: list[PermissionOption]) -> str | None:
         return next((o.option_id for o in options if o.kind == "allow_once"), None)
 
-    def auto_option(self, tool_call: ToolCallUpdate, options: list[PermissionOption]) -> str | None:
+    def auto_option(
+        self,
+        tool_call: ToolCallUpdate,
+        options: list[PermissionOption],
+        *,
+        path_class: PathClass = PathClass.ORDINARY,
+    ) -> str | None:
+        """The option to answer with unprompted, if policy allows it.
+
+        A Sensitive Path (#13) needs the user's confirmation: only ``--yolo`` skips it,
+        not ``auto_approve`` or a Standing Grant.
+        """
         once = self.once_option(options)
         if once is None:
             return None  # never auto-answer with allow_always: the agent would persist it
-        if (
-            self.yolo
-            or (tool_call.kind or "other") in self.auto_kinds
-            or self.grants.find(tool_call, self.cwd) is not None
-        ):
+        if self.yolo:
+            return once
+        if path_class is PathClass.SENSITIVE:
+            return None
+        if (tool_call.kind or "other") in self.auto_kinds or self.grants.find(
+            tool_call, self.cwd
+        ) is not None:
             return once
         return None
 
     def offerable(
-        self, tool_call: ToolCallUpdate, options: list[PermissionOption]
+        self,
+        tool_call: ToolCallUpdate,
+        options: list[PermissionOption],
+        path_class: PathClass = PathClass.ORDINARY,
     ) -> list[PermissionOption]:
-        """Options to show: no "Always" when the call can't be granted (no name, etc.)."""
+        """Options to show: no "Always" when the call can't be granted (no name, etc.).
+
+        A Sensitive Path (#13) is confirmed one time at a time: Allow once or Deny only.
+        """
+        if path_class is PathClass.SENSITIVE:
+            return [o for o in options if o.kind in ("allow_once", "reject_once")]
         if grant_for(tool_call, self.cwd) is not None:
             return options
         return [o for o in options if o.kind != "allow_always"]
@@ -196,6 +223,7 @@ class HonkClient:
             cwd=self.workspace,
             yolo=config.permissions.yolo,
         )
+        self.paths = PathPolicy.for_workspace(self.workspace, default_config_path())
         self.turn_active = False
         self.tracker = ToolCallTracker()
         self.approvals = PriorApprovals()
@@ -269,12 +297,15 @@ class HonkClient:
     ) -> RequestPermissionResponse:
         # Judge (and show) the request with everything the agent said about this call.
         tool_call = self.tracker.merged(tool_call)
-        if (auto := self.policy.auto_option(tool_call, options)) is not None:
+        path_class = self._class_of_call(tool_call)
+        if path_class is PathClass.PROTECTED:
+            return self._reject(tool_call, options)
+        if (auto := self.policy.auto_option(tool_call, options, path_class=path_class)) is not None:
             self.approvals.add(targets_for(tool_call, self.workspace))
             return RequestPermissionResponse(
                 outcome=AllowedOutcome(outcome="selected", option_id=auto)
             )
-        shown = self.policy.offerable(tool_call, options)
+        shown = self.policy.offerable(tool_call, options, path_class)
         note = (
             self.policy.always_note(tool_call)
             if any(o.kind == "allow_always" for o in shown)
@@ -290,14 +321,39 @@ class HonkClient:
             self.approvals.add(targets_for(tool_call, self.workspace))
         return RequestPermissionResponse(outcome=AllowedOutcome(outcome="selected", option_id=wire))
 
-    async def _authorize_locally(self, tool_call: ToolCallUpdate, method: str) -> None:
+    def _class_of_call(self, tool_call: ToolCallUpdate) -> PathClass:
+        """Protected/Sensitive class of the files a mutating tool call would change (#13)."""
+        has_diff = any(getattr(item, "type", None) == "diff" for item in tool_call.content or [])
+        if (tool_call.kind or "other") in NON_MUTATING_KINDS and not has_diff:
+            return PathClass.ORDINARY
+        return self.paths.classify_all(call_paths(tool_call, self.workspace))
+
+    @staticmethod
+    def _reject(
+        tool_call: ToolCallUpdate, options: list[PermissionOption]
+    ) -> RequestPermissionResponse:
+        """Answer "no" without asking, the way the agent offered it (a Protected Path, #13)."""
+        log.warning("refused a request to change a Protected Path: %s", tool_call.title)
+        reject = next((o for o in options if o.kind == "reject_once"), None)
+        if reject is None:
+            return RequestPermissionResponse(outcome=DeniedOutcome(outcome="cancelled"))
+        return RequestPermissionResponse(
+            outcome=AllowedOutcome(outcome="selected", option_id=reject.option_id)
+        )
+
+    async def _authorize_locally(
+        self,
+        tool_call: ToolCallUpdate,
+        method: str,
+        path_class: PathClass = PathClass.ORDINARY,
+    ) -> None:
         """honk's own authorization for a client RPC (ADR-0001, #11).
 
         Allowed by policy (auto_approve, Standing Grant, --yolo) or by the user in the
         permission dialog; otherwise the RPC fails with ``invalid_params``.
         """
-        if self.policy.auto_option(tool_call, LOCAL_OPTIONS) is None:
-            shown = self.policy.offerable(tool_call, LOCAL_OPTIONS)
+        if self.policy.auto_option(tool_call, LOCAL_OPTIONS, path_class=path_class) is None:
+            shown = self.policy.offerable(tool_call, LOCAL_OPTIONS, path_class)
             note = (
                 self.policy.always_note(tool_call)
                 if any(o.kind == "allow_always" for o in shown)
@@ -389,6 +445,11 @@ class HonkClient:
         self._require("fs_write", "fs/write_text_file")
         self._require_turn("fs/write_text_file")
         resolved = self._check_path(path)
+        path_class = self.paths.classify(Path(path))  # as given and resolved: stricter wins
+        if path_class is PathClass.PROTECTED:
+            raise RequestError.invalid_params(
+                {"path": f"{path} is a protected path and cannot be written"}
+            )
         if not self.approvals.consume(EditTarget(resolved, content)):
             await self._authorize_locally(
                 self._local_call(
@@ -411,6 +472,7 @@ class HonkClient:
                     ],
                 ),
                 "fs/write_text_file",
+                path_class,
             )
         try:
             resolved.parent.mkdir(parents=True, exist_ok=True)
