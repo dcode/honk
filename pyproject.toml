@@ -31,6 +31,7 @@ packages = ["src/honk"]
 
 [dependency-groups]
 dev = [
+    "pre-commit>=4.7.0",
     "pyright>=1.1.414",
     "pytest>=9.2.0",
     "pytest-asyncio>=1.5.0",
@@ -66,6 +67,7 @@ ignore = [
 [tool.ruff.lint.per-file-ignores]
 "src/honk/proxy/**" = ["A001", "A002"]  # "credits" is the gateway's own term
 "tests/**" = ["S101", "ANN", "PLR2004", "S108", "PLC0415", "A002"]
+"docs/reference/**" = ["S101"]
 
 [tool.ruff.format]
 docstring-code-format = true
@@ -96,3 +98,8 @@ source = ["honk"]
 show_missing = true
 skip_covered = true
 exclude_also = ["if TYPE_CHECKING:", "raise NotImplementedError", "@overload"]
+
+# ---------------------------------------------------------------- rumdl
+[tool.rumdl]
+line-length = 100
+exclude = [".venv", "LICENSE"]

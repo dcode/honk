@@ -1,6 +1,6 @@
 # Architecture
 
-```
+```text
 cli.py ──► tui/app.py (HonkApp, Textual) ──implements──► agent/client.py::ClientEvents
                 │                                           ▲
                 ├─ tui/commands.py   slash commands         │ callbacks

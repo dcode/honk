@@ -51,7 +51,7 @@
 - _2026-11-15_ — Initial MVP. All checks green (ruff, strict pyright, 99 tests, ~92% coverage).
   **Not yet run against a real `goose acp`** — every protocol path is exercised against
   `tests/fake_agent.py`.
-- Code lives at https://github.com/dcode/honk (`main`).
+- Code lives at <https://github.com/dcode/honk> (`main`).
 - _2026-11-16_ — Planned **steer** (send a message into a running goose turn); design notes
   under "Next up → Steer". Reference demo: `docs/reference/acp_steer.py`.
 - **Next step:** Execute Tier 1 security hardening (permission dialog visibility, git polling
@@ -90,24 +90,43 @@ flowchart TD
 ```
 
 ### Tier 1: Immediate Safety & Hardening
-- [x] **VULN-08** (#6): Full, scrollable `raw_input` in permission dialog, displayed above agent title with "N more lines" indicator
-- [ ] **VULN-03a**: Add `-c core.fsmonitor=false --no-optional-locks` and `GIT_OPTIONAL_LOCKS=0` to all honk-initiated git calls
-- [ ] **VULN-05**: Remove `fetch` from default `auto_approve` list in config and example template
+
+- [x] **VULN-08** (#6): Full, scrollable `raw_input` in permission dialog, displayed above agent
+      title with "N more lines" indicator
+- [x] **VULN-03a** (#7): Add `-c core.fsmonitor=false --no-optional-locks` and
+      `GIT_OPTIONAL_LOCKS=0` to all honk-initiated git calls
+- [x] **VULN-05** (#7): Remove `fetch` from default `auto_approve` list in config and example
+      template
 
 ### Tier 2: Core Boundaries & Enforcements
-- [x] **Capability toggles** (#8): Add `[client] fs = "read-write" | "read-only" | "off"` and `terminal = true | false`; reject disabled capabilities with `method_not_found`
-- [x] **VULN-01** (#11): Honk-side confirmation for `fs/write_text_file` and `terminal/create`; skip only on exact match with user-approved tool call; reject when no turn is active
-- [ ] **VULN-02**: Drop `create_subprocess_shell` fallback in `TerminalManager`; force named confirmation on dangerous loader/interpreter env vars (`LD_*`, `DYLD_*`, `PYTHON*`, `NODE_OPTIONS`, `BASH_ENV`, `PATH`, etc.) unless `--yolo`
-- [ ] **VULN-03b**: Hard block writes to `**/.git/{hooks,config,info}/**`, `.gitmodules`, honk config dir, and VS Code user settings dir (resolved, case-insensitive, worktree-aware); confirmation prompt for `.vscode/`, `.idea/`, `.venv/`, `.env*`, `.envrc`
-- [x] **VULN-04** (#10): Key permission cache on `kind + name` only; warn on broad `execute` tools; directory-scoped grants when locations provided; `execute` grants expire at turn end; show standing grants in status bar; add `/permissions` command
+
+- [x] **Capability toggles** (#8): Add `[client] fs = "read-write" | "read-only" | "off"` and
+      `terminal = true | false`; reject disabled capabilities with `method_not_found`
+- [x] **VULN-01** (#11): Honk-side confirmation for `fs/write_text_file` and `terminal/create`; skip
+      only on exact match with user-approved tool call; reject when no turn is active
+- [ ] **VULN-02**: Drop `create_subprocess_shell` fallback in `TerminalManager`; force named
+      confirmation on dangerous loader/interpreter env vars (`LD_*`, `DYLD_*`, `PYTHON*`,
+      `NODE_OPTIONS`, `BASH_ENV`, `PATH`, etc.) unless `--yolo`
+- [ ] **VULN-03b**: Hard block writes to `**/.git/{hooks,config,info}/**`, `.gitmodules`, honk
+      config dir, and VS Code user settings dir (resolved, case-insensitive, worktree-aware);
+      confirmation prompt for `.vscode/`, `.idea/`, `.venv/`, `.env*`, `.envrc`
+- [x] **VULN-04** (#10): Key permission cache on `kind + name` only; warn on broad `execute` tools;
+      directory-scoped grants when locations provided; `execute` grants expire at turn end; show
+      standing grants in status bar; add `/permissions` command
 
 ### Tier 3: Sanitization & Robustness
-- [ ] **VULN-06**: Restrict `@mention` auto-embedding to workspace files; require confirmation before attaching outside-workspace or deny-listed paths (`~/.ssh`, `~/.aws`, `.env*`); show attachments before sending
-- [ ] **VULN-07**: Check `is_file()`, stream file reads with size cap, and clamp `output_byte_limit` to 1 MB maximum
+
+- [ ] **VULN-06**: Restrict `@mention` auto-embedding to workspace files; require confirmation
+      before attaching outside-workspace or deny-listed paths (`~/.ssh`, `~/.aws`, `.env*`); show
+      attachments before sending
+- [ ] **VULN-07**: Check `is_file()`, stream file reads with size cap, and clamp
+      `output_byte_limit` to 1 MB maximum
 - [ ] **VULN-09**: Sanitize/escape or drop XML-like tag wrapper around `<editor-context>`
 
 ### Tier 4: Documentation
-- [ ] Threat model section in `docs/ARCHITECTURE.md` (local and remote/containerized topologies, IPI primary threat model, boundaries, cloud metadata guidance)
+
+- [ ] Threat model section in `docs/ARCHITECTURE.md` (local and remote/containerized topologies,
+      IPI primary threat model, boundaries, cloud metadata guidance)
 
 ## Validate against real Goose (do this first)
 
@@ -126,7 +145,8 @@ flowchart TD
 
 ## Done (MVP)
 
-- [x] uv + hatch project, ruff, strict pyright, pytest (+asyncio, +cov), CI matrix (3 OS × 3.13/3.14)
+- [x] uv + hatch project, ruff, strict pyright, pytest (+asyncio, +cov), CI matrix
+      (3 OS × 3.13/3.14)
 - [x] ACP client over stdio via the official SDK: initialize, session/new, prompt, cancel,
       set_mode, set_config_option, load_session
 - [x] Client methods: `fs/read_text_file`, `fs/write_text_file` (workspace-sandboxed),
@@ -152,7 +172,8 @@ flowchart TD
 - [ ] **Live terminal output** inside tool-call widgets (poll `TerminalManager` for embedded
       `terminal` content instead of just showing the id)
 - [ ] **Diff review for client writes**: (absorbed into Tier 2 VULN-01 confirmation gate)
-- [ ] ~~**Persist "allow always"** decisions per workspace~~ (dropped per security review on Issue #1: permissions remain ephemeral)
+- [ ] ~~**Persist "allow always"** decisions per workspace~~ (dropped per security review on
+      Issue #1: permissions remain ephemeral)
 - [ ] **Steer a running turn** (goose-only, unstable extension). Today, typing while the
       agent is busy just shows "Agent is busy". With steer, Enter while busy would queue the
       text into the active run instead. Reference client: `docs/reference/acp_steer.py`
@@ -198,7 +219,7 @@ flowchart TD
 ## Editor integration ideas (no extension required)
 
 - [ ] Watch `state.vscdb` mtime and refresh context immediately instead of polling every 5s
-- [ ] Remote-SSH: read the *client's* editor state is impossible from the remote; consider an
+- [ ] Remote-SSH: read the _client's_ editor state is impossible from the remote; consider an
       opt-in helper that forwards it, or rely on the `code` CLI + git (current behaviour)
 - [ ] Selection/cursor: VS Code doesn't persist it in a readable way; would need an extension
       → see "optional companion extension" below

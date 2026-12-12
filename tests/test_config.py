@@ -52,3 +52,17 @@ def test_honk_config_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Non
     assert default_config_path() == tmp_path / "x.toml"
     monkeypatch.delenv("HONK_CONFIG")
     assert default_config_path().name == "config.toml"
+
+
+def test_default_auto_approve_excludes_fetch() -> None:
+    assert Config().permissions.auto_approve == ["read", "search", "think"]
+
+
+def test_example_config_excludes_fetch() -> None:
+    import tomllib
+
+    from honk.config import EXAMPLE_CONFIG
+
+    cfg = tomllib.loads(EXAMPLE_CONFIG)
+    assert cfg["permissions"]["auto_approve"] == ["read", "search", "think"]
+    assert "169.254.169.254" in EXAMPLE_CONFIG
