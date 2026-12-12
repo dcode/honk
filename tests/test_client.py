@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+import stat
 import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -9,6 +11,8 @@ from acp import RequestError
 from acp.schema import EnvVariable, PermissionOption, ToolCallLocation, ToolCallUpdate
 
 from honk.agent.client import HonkClient, PermissionPolicy
+from honk.agent.files import CHUNK_CHARS, READ_LIMIT_BYTES, file_kind, read_text_slice
+from honk.agent.terminals import OUTPUT_LIMIT_MAX
 from honk.config import Config, FsConfig, PermissionsConfig
 
 if TYPE_CHECKING:
@@ -208,3 +212,160 @@ async def test_ext(workspace: Path, events: RecordingEvents) -> None:
     await client.ext_notification("_x", {})
     client.on_connect(None)  # type: ignore[arg-type]
     assert client.agent is None
+
+
+# ------------------------------------------------- fs/read_text_file caps (#9, VULN-07)
+INVALID_PARAMS = -32602
+RESOURCE_NOT_FOUND = -32002
+
+
+async def _read_error(client: HonkClient, path: str, **kw: int) -> RequestError:
+    with pytest.raises(RequestError) as info:
+        await client.read_text_file("s", path, **kw)  # type: ignore[arg-type]
+    return info.value
+
+
+def _reader(workspace: Path, events: RecordingEvents, **fs: bool) -> HonkClient:
+    client = HonkClient(Config(fs=FsConfig(**fs)), workspace, events)
+    client.begin_turn()
+    return client
+
+
+async def test_read_missing_is_resource_not_found(workspace: Path, events: RecordingEvents) -> None:
+    client = _reader(workspace, events)
+    err = await _read_error(client, str(workspace / "missing.txt"))
+    assert err.code == RESOURCE_NOT_FOUND
+    err = await _read_error(client, str(workspace / "main.py" / "below-a-file"))
+    assert err.code == RESOURCE_NOT_FOUND
+
+
+async def test_read_directory_is_invalid_params(workspace: Path, events: RecordingEvents) -> None:
+    (workspace / "pkg").mkdir()
+    err = await _read_error(_reader(workspace, events), str(workspace / "pkg"))
+    assert err.code == INVALID_PARAMS
+    assert "not a regular file (directory)" in str(err.data)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="no FIFOs on Windows")
+async def test_read_fifo_is_rejected_without_opening(
+    workspace: Path, events: RecordingEvents
+) -> None:
+    import os
+
+    fifo = workspace / "pipe"
+    os.mkfifo(fifo)
+    # Opening a FIFO for reading blocks until a writer appears: if honk opened it, this
+    # would hang, so a timeout turns a regression into a failure rather than a stuck run.
+    async with asyncio.timeout(5):
+        err = await _read_error(_reader(workspace, events), str(fifo))
+    assert err.code == INVALID_PARAMS
+    assert "not a regular file (FIFO)" in str(err.data)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="no /dev/null device node on Windows")
+async def test_read_device_is_rejected(workspace: Path, events: RecordingEvents) -> None:
+    client = _reader(workspace, events, allow_outside_workspace=True)
+    err = await _read_error(client, "/dev/null")
+    assert err.code == INVALID_PARAMS
+    assert "not a regular file (device)" in str(err.data)
+
+
+def _big_file(workspace: Path) -> tuple[Path, list[str]]:
+    """A ~2.4 MB file of numbered lines with mixed line endings."""
+    lines = [f"line {i:06d} {'é' * 40}" + ("\r\n" if i % 3 == 0 else "\n") for i in range(30_000)]
+    path = workspace / "big.txt"
+    path.write_bytes("".join(lines).encode())
+    assert path.stat().st_size > 2 * READ_LIMIT_BYTES
+    return path, lines
+
+
+async def test_read_large_file_in_pages(workspace: Path, events: RecordingEvents) -> None:
+    path, lines = _big_file(workspace)
+    client = _reader(workspace, events)
+    pages: list[str] = []
+    for start in range(1, len(lines) + 1, 5_000):
+        resp = await client.read_text_file("s", str(path), line=start, limit=5_000)
+        assert len(resp.content.encode()) <= READ_LIMIT_BYTES
+        pages.append(resp.content)
+    assert "".join(pages) == "".join(lines)
+    tail = await client.read_text_file("s", str(path), line=29_999)
+    assert tail.content == "".join(lines[-2:])
+    past_end = await client.read_text_file("s", str(path), line=40_000, limit=10)
+    assert past_end.content == ""
+
+
+async def test_oversized_slice_asks_to_paginate(workspace: Path, events: RecordingEvents) -> None:
+    path, _ = _big_file(workspace)
+    client = _reader(workspace, events)
+    whole = await _read_error(client, str(path))
+    assert whole.code == INVALID_PARAMS
+    assert "1,000,000 bytes" in str(whole.data)
+    assert "`line` and `limit`" in str(whole.data)
+    sliced = await _read_error(client, str(path), line=100, limit=20_000)
+    assert sliced.code == INVALID_PARAMS
+    assert "from line 100" in str(sliced.data)
+
+
+async def test_single_oversized_line_cannot_be_paginated(
+    workspace: Path, events: RecordingEvents
+) -> None:
+    path = workspace / "one-line.min.js"
+    path.write_text("x" * (READ_LIMIT_BYTES + 1))
+    err = await _read_error(_reader(workspace, events), str(path), line=1, limit=1)
+    assert err.code == INVALID_PARAMS
+    assert "line 1 alone" in str(err.data)
+
+
+async def test_read_slice_line_endings_and_invalid_utf8(
+    workspace: Path, events: RecordingEvents
+) -> None:
+    path = workspace / "mixed.txt"
+    path.write_bytes(b"a\r\nb\rc\n\xff\xfe\nlast")
+    client = _reader(workspace, events)
+    assert (await client.read_text_file("s", str(path))).content == "a\r\nb\rc\n��\nlast"
+    assert (await client.read_text_file("s", str(path), line=2, limit=2)).content == "b\rc\n"
+    assert (await client.read_text_file("s", str(path), line=5)).content == "last"
+    assert (await client.read_text_file("s", str(path), limit=0)).content == ""
+
+
+def test_read_text_slice_crlf_split_across_chunks(tmp_path: Path) -> None:
+    path = tmp_path / "crlf.txt"
+    # A "\r\n" straddling a chunk boundary is still one line ending.
+    path.write_bytes(b"x" * (CHUNK_CHARS - 1) + b"\r\nnext\r\n")
+    assert read_text_slice(path, line=2, limit=1) == "next\r\n"
+    assert read_text_slice(path, line=1, limit=1) == "x" * (CHUNK_CHARS - 1) + "\r\n"
+
+
+# ------------------------------------------------ terminal/create clamp (#9, VULN-07)
+@pytest.mark.parametrize(
+    ("requested", "expected"),
+    [(None, OUTPUT_LIMIT_MAX), (10**12, OUTPUT_LIMIT_MAX), (4096, 4096), (0, OUTPUT_LIMIT_MAX)],
+)
+async def test_terminal_output_limit_is_clamped(
+    workspace: Path, events: RecordingEvents, requested: int | None, expected: int
+) -> None:
+    client = HonkClient(Config(permissions=PermissionsConfig(yolo=True)), workspace, events)
+    client.begin_turn()
+    tid = (
+        await client.create_terminal(
+            "s", sys.executable, ["-c", "pass"], output_byte_limit=requested
+        )
+    ).terminal_id
+    assert client.terminals.get(tid).byte_limit == expected
+    await client.release_terminal("s", tid)
+
+
+@pytest.mark.parametrize(
+    ("mode", "kind"),
+    [
+        (stat.S_IFREG, "regular file"),
+        (stat.S_IFDIR, "directory"),
+        (stat.S_IFIFO, "FIFO"),
+        (stat.S_IFSOCK, "socket"),
+        (stat.S_IFCHR, "device"),
+        (stat.S_IFBLK, "device"),
+        (0, "special file"),
+    ],
+)
+def test_file_kind(mode: int, kind: str) -> None:
+    assert file_kind(mode) == kind

@@ -1,7 +1,7 @@
 """Client-side implementation of the ACP ``terminal/*`` methods.
 
 The agent asks us to run a command; we run it locally, buffer its combined
-output (truncated from the front past ``output_byte_limit``), and report status.
+output (truncated from the front past ``output_byte_limit``, at most 1 MB), and report status.
 
 Commands are always executed directly (``create_subprocess_exec``), never through a
 shell (#12): what the user approved is the program and its arguments, so no shell
@@ -25,7 +25,8 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from pathlib import Path
 
-DEFAULT_OUTPUT_LIMIT = 1_000_000
+OUTPUT_LIMIT_MAX = 1_000_000
+"""Most output bytes honk buffers per terminal, whatever the agent asks for (#9)."""
 
 WINDOWS = sys.platform == "win32"
 
@@ -143,6 +144,16 @@ def command_argv(command: str, args: list[str] | None, *, windows: bool = WINDOW
     return argv
 
 
+def clamp_output_limit(requested: int | None) -> int:
+    """The agent's ``output_byte_limit``, capped at :data:`OUTPUT_LIMIT_MAX` (#9, VULN-07).
+
+    Missing, zero or negative means the cap too.
+    """
+    if requested is None or requested <= 0:
+        return OUTPUT_LIMIT_MAX
+    return min(requested, OUTPUT_LIMIT_MAX)
+
+
 class TerminalManager:
     def __init__(self) -> None:
         self._terminals: dict[str, ManagedTerminal] = {}
@@ -188,7 +199,7 @@ class TerminalManager:
             command=command,
             args=args,
             process=process,
-            byte_limit=output_byte_limit or DEFAULT_OUTPUT_LIMIT,
+            byte_limit=clamp_output_limit(output_byte_limit),
         )
         term.reader = asyncio.create_task(self._pump(term))
         self._terminals[term.id] = term

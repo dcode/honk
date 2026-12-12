@@ -61,6 +61,7 @@ from honk.agent.approvals import (
     targets_for,
 )
 from honk.agent.envvars import dangerous_env, raw_env, warning_for
+from honk.agent.files import NotRegularFileError, SliceTooLargeError, read_text_slice
 from honk.agent.grants import GrantStore, grant_for
 from honk.agent.paths import PathClass, PathPolicy
 from honk.agent.terminals import ShellSyntaxError, TerminalError, TerminalManager, command_argv
@@ -449,17 +450,17 @@ class HonkClient:
         self._require("fs_read", "fs/read_text_file")
         self._require_turn("fs/read_text_file")
         resolved = self._check_path(path)
+        # Regular files only, streamed, at most READ_LIMIT_BYTES per response (#9).
         try:
-            text = resolved.read_text(encoding="utf-8", errors="replace")
-        except FileNotFoundError:
+            text = await asyncio.to_thread(read_text_slice, resolved, line, limit)
+        except (FileNotFoundError, NotADirectoryError):
             raise RequestError.resource_not_found(path) from None
+        except NotRegularFileError as exc:
+            raise RequestError.invalid_params({"path": f"{path} is {exc}"}) from None
+        except SliceTooLargeError as exc:
+            raise RequestError.invalid_params({"path": path, "reason": str(exc)}) from None
         except OSError as exc:
             raise RequestError.internal_error({"path": path, "error": str(exc)}) from exc
-        if line is not None or limit is not None:
-            lines = text.splitlines(keepends=True)
-            start = max((line or 1) - 1, 0)
-            end = start + limit if limit is not None else None
-            text = "".join(lines[start:end])
         return ReadTextFileResponse(content=text)
 
     async def write_text_file(
