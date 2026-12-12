@@ -305,11 +305,12 @@ type AttachChoice = Literal["embed", "link"]
 
 def display_path(path: Path, cwd: Path) -> str:
     """Workspace-relative, else ``~``-relative, else absolute."""
-    for base, prefix in ((cwd, ""), (Path.home(), "~/")):
+    for base, prefix in ((cwd, None), (Path.home(), Path("~"))):
         try:
-            return prefix + str(path.relative_to(base))
+            rel = path.relative_to(base)
         except ValueError:
             continue
+        return str(rel if prefix is None else prefix / rel)  # OS separators throughout
     return str(path)
 
 

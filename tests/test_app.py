@@ -782,11 +782,12 @@ def test_attachment_screen_detail(
     flagged = parse_mentions(f"@../outside.txt @{outside}", workspace).flagged
     screen = AttachmentScreen(flagged, workspace, can_embed=False)
     detail = screen.detail_text
-    assert f"@../outside.txt  → {outside}" in detail
+    # The tmp dir may be under home (Windows runners), so expect whatever display_path shows.
+    assert f"@../outside.txt  → {display_path(outside, workspace)}" in detail
     assert "Embed sends a link too" in detail
     absolute = parse_mentions(f"@{outside}", workspace).flagged
     assert "→" not in AttachmentScreen(absolute, workspace).detail_text  # no repeat
 
     monkeypatch.setattr(Path, "home", lambda: outside.parent)
-    assert display_path(outside, workspace) == "~/outside.txt"
+    assert display_path(outside, workspace) == str(Path("~") / "outside.txt")
     assert display_path(workspace / "a.py", workspace) == "a.py"
