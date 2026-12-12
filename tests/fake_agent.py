@@ -10,7 +10,8 @@ Run as: ``python tests/fake_agent.py``. Behaviour is keyed off the prompt text:
 * ``perm-write <path>`` -> tool_call + sparse permission request, then the write
                           (``-mismatch``: writes other content; ``-twice``: writes twice)
 * ``read <path>``      -> reads <path> via fs/read_text_file and echoes it
-* ``term <cmd...>``    -> runs a command through the client terminal API
+* ``term [NAME=value...] <cmd...>`` -> runs a command through the client terminal API,
+                          leading ``NAME=value`` words becoming its ``env``
 * ``stream <n>``       -> streams n tiny chunks back-to-back
 * ``caps``             -> reports the client capabilities honk advertised
 * ``app``              -> a tool call whose result advertises an MCP App (goose
@@ -36,6 +37,7 @@ from acp.schema import (
     AvailableCommandsUpdate,
     ContentToolCallContent,
     CurrentModeUpdate,
+    EnvVariable,
     FileEditToolCallContent,
     Implementation,
     InitializeResponse,
@@ -358,9 +360,15 @@ class FakeAgent:
             await self.say(sid, r.content)
         elif cmd == "term":
             argv = shlex.split(rest)
+            env: list[EnvVariable] = []
+            while "=" in argv[0]:
+                name, value = argv.pop(0).split("=", 1)
+                env.append(EnvVariable(name=name, value=value))
             if argv[0] == "python3":  # portable across Windows/macOS/Linux runners
                 argv[0] = sys.executable
-            t = await c.create_terminal(session_id=sid, command=argv[0], args=argv[1:])
+            t = await c.create_terminal(
+                session_id=sid, command=argv[0], args=argv[1:], env=env or None
+            )
             exit_ = await c.wait_for_terminal_exit(session_id=sid, terminal_id=t.terminal_id)
             out = await c.terminal_output(session_id=sid, terminal_id=t.terminal_id)
             await c.release_terminal(session_id=sid, terminal_id=t.terminal_id)

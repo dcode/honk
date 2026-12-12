@@ -6,7 +6,13 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from honk.agent.terminals import ManagedTerminal, TerminalError, TerminalManager
+from honk.agent.terminals import (
+    ManagedTerminal,
+    ShellSyntaxError,
+    TerminalError,
+    TerminalManager,
+    command_argv,
+)
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -34,12 +40,102 @@ async def test_env_and_cwd(tmp_path: Path) -> None:
     assert t.text().split() == ["v", str(tmp_path)]
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="posix shell syntax")
-async def test_shell_fallback(tmp_path: Path) -> None:
+async def test_never_runs_a_shell(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """#12: a whole shell line is not handed to a shell; it is one (missing) program."""
+
+    def no_shell(*_: object, **__: object) -> None:
+        pytest.fail("create_subprocess_shell must not be used")
+
+    monkeypatch.setattr(asyncio, "create_subprocess_shell", no_shell)
     mgr = TerminalManager()
-    t = await mgr.create("echo a | tr a b", cwd=tmp_path)
-    await mgr.wait(t.id)
-    assert t.text().strip() == "b"
+    marker = tmp_path / "pwned"
+    with pytest.raises(OSError):  # noqa: PT011 - FileNotFoundError/PermissionError by OS
+        await mgr.create(f"echo a; touch {marker}", cwd=tmp_path)
+    assert not marker.exists()
+
+
+# ------------------------------------------------------------ command_argv (#12)
+@pytest.mark.parametrize(
+    ("command", "args", "argv"),
+    [
+        ("git", ["status", "--short"], ["git", "status", "--short"]),  # ACP form: untouched
+        ("git", None, ["git"]),
+        ("echo a; rm -rf x", ["y"], ["echo a; rm -rf x", "y"]),  # args given: never split
+        ("ls -la", None, ["ls", "-la"]),
+        ("grep -E 'a|b' file.txt", None, ["grep", "-E", "a|b", "file.txt"]),  # quoted
+        ('git commit -m "fix: it works"', None, ["git", "commit", "-m", "fix: it works"]),
+        ("echo it\\;s", None, ["echo", "it;s"]),  # escaped
+        ("git log HEAD~1 a#b", None, ["git", "log", "HEAD~1", "a#b"]),  # not word-initial
+        ("echo '$HOME'", None, ["echo", "$HOME"]),  # single quotes: literal
+    ],
+)
+def test_command_argv_posix(command: str, args: list[str] | None, argv: list[str]) -> None:
+    assert command_argv(command, args, windows=False) == argv
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo a | tr a b",
+        "make && make install",
+        "ls; rm -rf ~",
+        "echo hi > out.txt",
+        "cat < in",
+        "sleep 1 &",
+        "echo $HOME",
+        'echo "$(id)"',  # expansion inside double quotes
+        "echo `id`",
+        "rm *.tmp",
+        "ls ~/x",
+        "echo a # comment",
+        "(cd x)",
+        "echo a\nrm -rf b",
+        "FOO=bar make",  # assignment prefix
+        "echo 'unterminated",
+    ],
+)
+def test_command_argv_refuses_shell_syntax(command: str) -> None:
+    with pytest.raises(ShellSyntaxError):
+        command_argv(command, None, windows=False)
+
+
+def test_command_argv_existing_program_with_spaces(tmp_path: Path) -> None:
+    prog = tmp_path / "my tool"
+    prog.write_text("")
+    prog.chmod(0o755)
+    if sys.platform != "win32":
+        assert command_argv(str(prog), None, windows=False) == [str(prog)]
+
+
+@pytest.mark.parametrize(
+    ("command", "argv"),
+    [
+        (r"C:\Tools\x.exe --flag C:\dir", [r"C:\Tools\x.exe", "--flag", r"C:\dir"]),
+        ("dir /b", ["dir", "/b"]),
+    ],
+)
+def test_command_argv_windows_splits_on_whitespace(command: str, argv: list[str]) -> None:
+    assert command_argv(command, None, windows=True) == argv
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "dir | more",
+        "a & b",
+        "echo %PATH%",
+        'x.exe "a b"',
+        "echo ^&",
+        "x\r\ny",
+        # PowerShell: separator, variable, escape
+        "del foo; dir",
+        "echo $env:PATH",
+        "echo `n",
+    ],
+)
+def test_command_argv_windows_refuses_cmd_syntax(command: str) -> None:
+    with pytest.raises(ShellSyntaxError):
+        command_argv(command, None, windows=True)
 
 
 async def test_kill(tmp_path: Path) -> None:

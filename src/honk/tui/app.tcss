@@ -131,6 +131,12 @@ PermissionScreen {
     height: 1;
 }
 
+#permission-warning {
+    color: $error;
+    text-style: bold;
+    margin-bottom: 1;
+}
+
 #permission-always {
     color: $warning;
     margin-top: 1;

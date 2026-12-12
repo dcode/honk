@@ -83,6 +83,22 @@ config.py:      pydantic models loaded from TOML
   (`build_prompt(parts=…)`); only the resolved path is read. Limits: a file swapped between
   submit and send is not re-checked; a link still tells the agent the path, and the agent's own
   tools can read it.
+- **Direct exec and Dangerous Variables** (#12, `agent/terminals.py`, `agent/envvars.py`).
+  `terminal/create` never uses a shell: `command` + `args` go to `create_subprocess_exec`.
+  An agent that sends a whole line with no `args` gets it split into words (`shlex` on POSIX,
+  whitespace on Windows; `command_argv`), and the dialog shows that argv as what will run.
+  A line using anything only a shell provides (pipes, `;`/`&&`, redirections, `$`/backtick
+  expansion, globs, `~`, a leading `NAME=value`; on Windows also quotes, `%`, `^`) is refused
+  with `invalid_params` rather than run with a different meaning. The dialog lists every
+  requested environment variable. A **Dangerous Variable** (loader `LD_*`/`DYLD_*`, shell
+  startup `BASH_ENV`/`ENV`/`ZDOTDIR`/`BASH_FUNC_*`, interpreter `PYTHON*`/`NODE_OPTIONS`/
+  `PERL5*`/`RUBYOPT`/`JAVA_TOOL_OPTIONS`, git `GIT_SSH*`/`GIT_CONFIG*`/`GIT_EXEC_PATH`, ...,
+  or a `PATH` that differs from honk's) forces a one-off Allow once / Deny that names it,
+  for `terminal/create` *and* for a `session/request_permission` whose input carries an
+  `env`: `auto_approve`, Standing Grants and Prior Approvals don't apply, only `--yolo`
+  skips it. Names are matched case-insensitively on Windows. Limits: the denylist is
+  best-effort (programs read many variables); the program name is looked up on honk's own
+  `PATH`; on Windows a `.bat`/`.cmd` still runs through `cmd.exe`.
 - **fs sandbox**: client `fs/*` requests must be absolute paths inside the workspace unless
   `[fs].allow_outside_workspace`. (Goose's own developer tools edit files directly and are not
   covered by this; they are governed by the permission prompts.)

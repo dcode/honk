@@ -480,6 +480,7 @@ class HonkApp(App[None]):
         options: list[PermissionOption],
         *,
         always_note: str | None = None,
+        warning: str | None = None,
     ) -> PermissionDecision:
         future: asyncio.Future[str | None] = asyncio.get_running_loop().create_future()
 
@@ -488,7 +489,9 @@ class HonkApp(App[None]):
                 future.set_result(result)
 
         self.bell()
-        screen = PermissionScreen(tool_call, options, cwd=self.cwd, always_note=always_note)
+        screen = PermissionScreen(
+            tool_call, options, cwd=self.cwd, always_note=always_note, warning=warning
+        )
         await self.push_screen(screen, callback=_done)
         decision = PermissionDecision(option_id=await future)
         self.refresh_status()  # a new Standing Grant shows in the badge

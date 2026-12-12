@@ -49,6 +49,7 @@ class RecordingEvents:
     permission_requests: list[ToolCallUpdate] = field(default_factory=list[ToolCallUpdate])
     offered: list[list[str]] = field(default_factory=list[list[str]])
     always_notes: list[str | None] = field(default_factory=list[str | None])
+    warnings: list[str | None] = field(default_factory=list[str | None])
 
     async def on_session_update(self, session_id: str, update: Any) -> None:
         self.updates.append(update)
@@ -59,10 +60,12 @@ class RecordingEvents:
         options: list[PermissionOption],
         *,
         always_note: str | None = None,
+        warning: str | None = None,
     ) -> PermissionDecision:
         self.permission_requests.append(tool_call)
         self.offered.append([o.option_id for o in options])
         self.always_notes.append(always_note)
+        self.warnings.append(warning)
         return PermissionDecision(option_id=self.permission_answer)
 
     def on_file_written(self, path: Path) -> None:
