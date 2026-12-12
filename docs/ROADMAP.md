@@ -28,6 +28,11 @@
   force an Allow once / Deny naming them, on both `terminal/create` and
   `session/request_permission`; only `--yolo` skips it. Follow-up: update the threat-model
   table on dcode/honk#30. Not yet tried against real goose: check that it sends `args`.
+- _2026-12-12_ — #15 threat model: "Threat model" section in `docs/ARCHITECTURE.md` (both
+  topologies, trust boundaries, a controls table with each control's limits and status,
+  `fetch`/cloud metadata exfiltration, hardened container config) on `docs/15-threat-model`
+  (dcode/honk#30). All #1 controls are now Done (#12, #14 and #9 merged), so every row is
+  Done; future security changes should keep the table in step.
 - _2026-11-30_ — #24 rate-limit proxy implemented on `feat/24-rate-limit-proxy` (PR open).
   Usage:
   - `honk proxy serve` (or `install-launchd` on macOS) with `[proxy] upstream` set.
@@ -84,8 +89,7 @@
 - Code lives at <https://github.com/dcode/honk> (`main`).
 - _2026-11-16_ — Planned **steer** (send a message into a running goose turn); design notes
   under "Next up → Steer". Reference demo: `docs/reference/acp_steer.py`.
-- **Next step:** Execute Tier 1 security hardening (permission dialog visibility, git polling
-  flags, `fetch` default removal) and validate against real Goose.
+- **Next step:** finish Tier 2/3 (#12, #14, #9), then validate against real Goose.
 
 ## Security Hardening (from Issue #1)
 
@@ -137,7 +141,7 @@ flowchart TD
 - [x] **VULN-02** (#12): Drop `create_subprocess_shell` fallback in `TerminalManager`; force named
       confirmation on dangerous loader/interpreter env vars (`LD_*`, `DYLD_*`, `PYTHON*`,
       `NODE_OPTIONS`, `BASH_ENV`, `PATH`, etc.) unless `--yolo`
-- [ ] **VULN-03b**: Hard block writes to `**/.git/{hooks,config,info}/**`, `.gitmodules`, honk
+- [x] **VULN-03b** (#13): Hard block writes to `**/.git/{hooks,config,info}/**`, `.gitmodules`, honk
       config dir, and VS Code user settings dir (resolved, case-insensitive, worktree-aware);
       confirmation prompt for `.vscode/`, `.idea/`, `.venv/`, `.env*`, `.envrc`
 - [x] **VULN-04** (#10): Key permission cache on `kind + name` only; warn on broad `execute` tools;
@@ -155,8 +159,10 @@ flowchart TD
 
 ### Tier 4: Documentation
 
-- [ ] Threat model section in `docs/ARCHITECTURE.md` (local and remote/containerized topologies,
-      IPI primary threat model, boundaries, cloud metadata guidance)
+- [x] Threat model section in `docs/ARCHITECTURE.md` (local and remote/containerized topologies,
+      IPI primary threat model, boundaries, cloud metadata guidance) (#15)
+- [x] Track all items in this file (#15). Keep the ARCHITECTURE.md controls table in step as
+      #9, #12 and #14 land
 
 ## Validate against real Goose (do this first)
 
@@ -194,8 +200,8 @@ flowchart TD
 
 ## Next up
 
-- [ ] **MCP Apps** (#16): ~~phase 1 detection + `/app` (#17)~~ → phase 2 browser bridge (#18,
-      blocked by #11)
+- [ ] **MCP Apps** (#16): ~~phase 1 detection + `/app` (#17)~~ → phase 2 browser bridge (#18;
+      #11 is merged, so it's unblocked)
 - [ ] **Autocomplete** in the prompt for `/commands` and `@paths` (Textual suggester or popup)
 - [ ] **Auth**: handle `auth_methods` / `auth_required` on `session/new` (call `authenticate`)
 - [ ] **Session picker**: `session/list` (if supported) for `/load` without knowing the id

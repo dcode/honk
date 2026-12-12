@@ -105,9 +105,10 @@ config.py:      pydantic models loaded from TOML
   opened, so a FIFO can't hang honk (the open is also non-blocking and re-checked with
   `fstat`, in case the path is swapped). It then streams the `line`/`limit` range in
   64 Ki-character pieces, still decoding with `errors="replace"`; lines end at `\n`, `\r\n`
-  or `\r`. A response carries at most 1,000,000 UTF-8 bytes: a bigger slice, including a
-  whole-file read of a file over 1 MB, is `invalid_params` with a hint naming a `line`/`limit`
-  that fits, so memory stays bounded whatever the file. `terminal/create` clamps
+  or `\r`, each returned as `\n` (as universal newlines did before). A response carries at
+  most 1,000,000 UTF-8 bytes: a bigger slice, including a whole-file read of a file over 1 MB,
+  is `invalid_params` with a hint naming a `line`/`limit` that fits, so memory stays bounded
+  whatever the file. `terminal/create` clamps
   `output_byte_limit` to 1,000,000 bytes (missing or non-positive means 1,000,000). Every value
   honk interpolates into the `<editor-context>` block (paths and the `source` attribute, now
   written `source="vscode"`) goes through `agent/framing.py::escape_framed`: control characters
@@ -128,6 +129,145 @@ config.py:      pydantic models loaded from TOML
   It is sent as an `<editor-context>` text block plus a `resource_link` for the active file
   (links are baseline ACP; embedding is only used for explicit `@mentions` when the agent
   advertises `embeddedContext`).
+
+## Threat model (#1, #15)
+
+This section says what honk defends against, where its boundaries are, and what each
+control does *not* cover. Terms are as in `GLOSSARY.md`; the decisions behind them are in
+ADR-0001 (Client RPCs are an authorization boundary) and ADR-0002 (Standing Grants). Keep
+the status column of the controls table in step with the code when a control changes.
+
+### What is at stake
+
+- **Files on the user's machine:** source in the workspace, and above all files that run
+  code or hold secrets: git hooks and config, editor settings, `.env*`, `~/.ssh`, `~/.aws`.
+- **Commands run as the user**, with the user's environment (tokens in env vars included).
+- **Credentials reachable from the network position of the machine**, such as cloud
+  instance metadata (`169.254.169.254`) and internal services.
+- **The user's attention.** Every approval is a decision made on what honk shows; a
+  dialog that hides or summarizes the real effect turns an approval into a blind one.
+
+### Deployment topologies
+
+#### Local subprocess agent (default: `goose acp`)
+
+The agent runs as the user's own OS user, with the user's files, network and environment.
+It doesn't need honk to do damage: its own tools (Goose's developer extension, MCP
+servers) read, write and run commands directly. honk can't contain it, and doesn't try.
+
+The **primary threat is an honest agent steered by Indirect Prompt Injection (IPI)**: text
+the agent reads from an untrusted repo, file, web page, issue or tool result tells it to
+do something the user didn't ask for (run a command, plant a git hook, send a secret
+somewhere). The agent still follows the protocol and still asks permission where its own
+policy says to. honk's job here is to make every approval informed, avoid approvals that
+outlive what the user meant, and stay off paths that would let an injection run code
+later without a prompt. For this topology everything below is **defence in depth**.
+
+#### Containerized or remote agent (`docker run -i … goose acp`, `ssh host goose acp`)
+
+The agent can only reach the user's machine through honk. The Client RPCs (`fs/*`,
+`terminal/*`) are then the **formal host privilege boundary**, and honk treats them as one
+even against an agent that ignores the protocol (ADR-0001): every check below is enforced
+in the handler, not left to the agent. The agent's own tools act inside the container or
+on the remote host, not on the user's machine.
+
+The tightest setting removes the boundary altogether. With it, the agent can read nothing
+on the host through honk, write nothing and run nothing:
+
+```toml
+# <user config dir>/honk/config.toml (`honk doctor` shows it; `honk init-config` writes one)
+[agent]
+command = ["docker", "run", "--rm", "-i", "my-goose-image", "goose", "acp"]
+
+[client]
+fs = "off"           # or "read-only" if the agent should read workspace files
+terminal = false     # no terminal/* at all
+
+[fs]
+allow_outside_workspace = false   # the default; keep it
+
+[permissions]
+auto_approve = ["read", "search", "think"]   # the default; never add "execute" or "fetch"
+```
+
+`fs = "read-only"` is the usual middle ground: the agent reads workspace files (under the
+Active-Turn gate and workspace confinement) and can neither write nor execute. Container
+hygiene is the user's job, not honk's: don't mount the home directory, the Docker socket
+or credential directories into the agent's container, and block the cloud metadata
+address from it if it runs on a cloud VM (see "Network" below).
+
+### Trust boundaries
+
+```text
+ untrusted content ──(IPI)──► agent ──ACP over stdio──► honk ──► user's files, commands
+ (repo files, web, MCP)        │                         ▲  │
+                               │ own tools (local only)  │  └─ permission dialog ◄── user
+                               └─► files, shell, network │
+                                   (not seen by honk)    └── editor state, git status
+```
+
+- **Agent → honk (Client RPCs):** enforced by honk. Untrusted in both topologies.
+- **Agent → `session/request_permission`:** the agent *chooses* to ask, and the request is
+  agent-authored. honk shows its full input but can't make the agent ask.
+- **Agent's own tools and network:** outside honk entirely. honk sees only what the agent
+  reports in `tool_call` notifications.
+- **User → honk:** trusted. `--yolo` and `/yolo` are the user's explicit choice to drop
+  most prompts (Protected Paths still hold).
+
+### Controls and their limits
+
+| Control | What it covers | Limits | Status |
+|---|---|---|---|
+| Full permission dialog (VULN-08) | The dialog shows the complete `raw_input`, scrollable, above the agent's title, with an "N more lines" marker, so a long command can't hide its tail. | It shows what the agent sends; if the agent's description and its real action differ, only the raw input is trustworthy. | Done (#6) |
+| Capability toggles | `[client] fs` / `terminal` decide what honk offers at `initialize`, and the handlers reject the rest with `method_not_found`. | Client RPCs only. | Done (#8) |
+| Active-Turn gate | `fs/read_text_file`, `fs/write_text_file` and `terminal/create` are refused when no Turn is active, so the agent can't act while the user isn't driving it. | Terminals created during a Turn keep running after it ends until released or killed. | Done (#11) |
+| Prior Approval exact matching | A write or new terminal is let through without a second prompt only if it matches, exactly, a tool call the user approved in this Turn: `(resolved path, new text)` or `(command, args, resolved cwd, env)`. Single-use; ends with the Turn. Anything else gets honk's own prompt with a diff against disk, or the full command, args, cwd and env. | Matches the effect, not intent: if the user approves a harmful call, its matching RPC goes through. Policy (`auto_approve`, Standing Grant, `--yolo`) can also authorize it without a prompt. | Done (#11) |
+| Standing Grants | "Always" becomes a grant honk holds, keyed on `(kind, name)` only, directory-scoped for file tools, Turn-scoped for `execute`, listed and revoked with `/permissions`, shown in the status bar. The agent only ever gets `allow_once`, so it stores no rules of its own. | A grant covers every later call to that tool within its scope, including injected ones. Tools without a `name` get no "Always". | Done (#10, ADR-0002) |
+| Background `git` polling flags | Every git call honk makes runs with `-c core.fsmonitor=false --no-optional-locks` and `GIT_OPTIONAL_LOCKS=0`, so polling an untrusted checkout can't run a repo-configured fsmonitor hook or take locks. | Covers honk's own git calls only, not git run by the agent or the user. | Done (#7) |
+| Protected Paths | Git `hooks`/`config`/`info` in any `.git` (including a worktree's or submodule's common dir), `.gitmodules`, honk's config, VS Code `User/` settings. `fs/write_text_file` refuses them, and a mutating Permission request naming one is answered "no" without a prompt, even under `--yolo`. Paths are checked as given and with symlinks resolved, case-folded on macOS and Windows. | Client RPCs and the paths an agent declares in Permission requests. The agent's own file tools can still write them if it doesn't ask, or names a different path. | Done (#13) |
+| Sensitive Paths | `.vscode/`, `.idea/`, `.venv/`, `.env*`, `.envrc` always need a one-off Allow once / Deny; `auto_approve` and Standing Grants don't apply. | Same reach as Protected Paths. `--yolo` skips the prompt. The dialog doesn't yet say *why* the path is Sensitive. | Done (#13) |
+| Workspace confinement for `fs/*` | Client file RPCs need absolute paths that resolve inside the workspace, unless `[fs] allow_outside_workspace`. | Client RPCs only. | Done |
+| `fetch` not auto-approved (VULN-05) | `fetch` was removed from the default `auto_approve`, so outbound requests prompt by default. | See "Network" below: honk only sees fetches the agent reports and asks about. | Done (#7) |
+| Direct `exec` and Dangerous Variables (VULN-02) | `terminal/create` never uses a shell: it execs `command` + `args`. A whole line sent without `args` is split into words (`shlex` on POSIX, whitespace on Windows) and the dialog shows the argv that will run; a line using shell syntax (pipes, `;`/`&&`, redirections, `$`/backtick, globs, `~`, a leading `NAME=value`; on Windows also cmd.exe and PowerShell syntax) is refused with `invalid_params`. Setting a Dangerous Variable (loader, shell-startup, interpreter or git exec variables, or a `PATH` different from honk's) forces a one-off Allow once / Deny naming it, for `terminal/create` and for Permission requests that carry an env; `auto_approve`, Standing Grants and Prior Approvals don't apply. | The denylist is best-effort: programs read many variables. Only `--yolo` skips the confirmation. The program is looked up on honk's own `PATH`; on Windows a `.bat`/`.cmd` still runs through `cmd.exe`. Terminals inherit honk's whole environment. An agent can still ask openly for `sh -c '…'`, which the dialog shows as such. | Done (#12) |
+| Workspace-confined `@mention` embedding (VULN-06) | An `@mention` is embedded automatically only if it is inside the workspace both as typed and with symlinks resolved, and isn't a Credential Path (`.ssh/`, `.aws/`, `.gnupg/`, `.kube/`, `.netrc`, `*.pem`, `*.key`, …), Sensitive Path or Protected Path. Anything else is a Flagged mention: previewed with `⚠` as the user types, then Embed / Link only (`resource_link`, file not read) / Cancel on submit, with Cancel focused. | `--yolo` embeds without asking. A file swapped between submit and send isn't re-checked. Link only still tells the agent the path, and its own tools can read it. The active editor file is always sent as a link and never flagged. | Done (#14) |
+| 1 MB resource caps (VULN-07) | `fs/read_text_file` `stat`s the path first: a directory, FIFO, socket or device is refused (`invalid_params`) without being opened, so a FIFO can't hang honk. It streams the `line`/`limit` range in bounded pieces and returns at most 1,000,000 UTF-8 bytes; a bigger slice, including a whole-file read of a file over 1 MB, is refused with a hint naming a `line`/`limit` that fits. `terminal/create` clamps `output_byte_limit` to 1,000,000 bytes (missing or non-positive means 1,000,000). | A single line over 1 MB can't be read at all, since there's no way to page within a line. Client RPCs only: the agent's own tools read files and buffer output without these caps. | Done (#9) |
+| Editor-context escaping (VULN-09) | Every value honk interpolates into the `<editor-context>` block (file paths and the `source` attribute) has control characters removed (C0 including `\r`/`\n`, DEL, C1, U+2028/9) and `< > & " '` HTML-escaped, so a crafted filename can't close the block or forge a line of context. The same helper is meant for any future framed context (e.g. a `/compact` summary, #37). | Only honk's framing is protected: file *contents* the agent reads are still untrusted text and can carry prompt injection. | Done (#9) |
+
+### Network: exfiltration and cloud metadata
+
+Network access is the main way an injected instruction turns into data loss: read a secret,
+then send it out. honk's controls bound this only partly.
+
+- **`fetch` is a prompt, not a block.** Since #7 it isn't auto-approved, but a user who
+  approves it (or grants it with "Always") lets the agent request any URL, including:
+  - cloud instance metadata: `169.254.169.254`, `fd00:ec2::254`, `metadata.google.internal`,
+    which hand out short-lived cloud credentials to anything on the VM;
+  - other link-local (`169.254.0.0/16`, `fe80::/10`) and loopback addresses, including
+    honk's own rate-limit proxy and other local services;
+  - internal hosts reachable from the user's network (RFC 1918 ranges, intranet names).
+
+  Read the URL in the dialog before approving, and be wary of a Standing Grant on `fetch`.
+  Data can also leave in the *query string* of an innocent-looking URL.
+- **honk has no visibility into sockets the agent process opens itself.** A local agent's
+  shell tool, an MCP server or the agent's own HTTP client can make requests honk never
+  hears about. Only reported tool calls and Permission requests are visible. Restricting
+  the agent's network (container network policy, a firewall rule, an egress proxy) is
+  the only real control; honk can't provide it.
+- **Commands are network access too.** An approved `curl`, `git push` or `pip install` from
+  a terminal reaches the network as freely as `fetch`.
+- **On cloud VMs and CI runners**, block the metadata address for the agent (e.g. IMDSv2
+  with a hop limit of 1 and a container network that can't route to `169.254.169.254`),
+  or run it where there are no instance credentials to steal.
+
+### Not covered
+
+- A **malicious local agent**: it already has the user's privileges.
+- The **agent's own tools** that don't go through a Permission request, and anything a
+  Permission request leaves out or misdescribes.
+- **Approvals the user gives** to a harmful call, and anything under `--yolo`, apart from
+  Protected Paths.
+- **The LLM provider and the agent's MCP servers**: what they see, store or send.
+- **A compromised honk config or Python environment**: honk trusts its own install.
 
 ## Rate-limit proxy (#24, ADR-0003)
 
