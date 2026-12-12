@@ -51,8 +51,8 @@ honk proxy serve         # local rate-limit proxy for your LLM gateway (see belo
 | `1`…`n`, `Esc` | answer a permission prompt |
 
 Type `@path` (or `@"path with spaces"`) to attach files or directories. Slash commands:
-`/help /new /clear /mode /model /config /context /open /load /yolo /permissions /app /proxy /log /quit`. Commands the agent
-advertises (e.g. Goose's own) show up in `/help` and are passed through.
+`/help /new /clear /mode /model /config /context /open /load /yolo /permissions /app /proxy /log /quit`.
+Commands the agent advertises (e.g. Goose's own) show up in `/help` and are passed through.
 
 ## Rate-limit proxy
 
@@ -91,7 +91,7 @@ command = ["goose", "acp"]
 env = { GOOSE_PROVIDER = "openai" }
 
 [permissions]
-auto_approve = ["read", "search", "think", "fetch"]   # tool kinds that never prompt
+auto_approve = ["read", "search", "think"]   # tool kinds that never prompt
 
 [ide]
 mode = "auto"              # auto | vscode | off

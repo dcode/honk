@@ -90,16 +90,29 @@ flowchart TD
 ```
 
 ### Tier 1: Immediate Safety & Hardening
-- [x] **VULN-08** (#6): Full, scrollable `raw_input` in permission dialog, displayed above agent title with "N more lines" indicator
-- [ ] **VULN-03a**: Add `-c core.fsmonitor=false --no-optional-locks` and `GIT_OPTIONAL_LOCKS=0` to all honk-initiated git calls
-- [ ] **VULN-05**: Remove `fetch` from default `auto_approve` list in config and example template
+
+- [x] **VULN-08** (#6): Full, scrollable `raw_input` in permission dialog, displayed above agent
+      title with "N more lines" indicator
+- [x] **VULN-03a** (#7): Add `-c core.fsmonitor=false --no-optional-locks` and
+      `GIT_OPTIONAL_LOCKS=0` to all honk-initiated git calls
+- [x] **VULN-05** (#7): Remove `fetch` from default `auto_approve` list in config and example
+      template
 
 ### Tier 2: Core Boundaries & Enforcements
-- [x] **Capability toggles** (#8): Add `[client] fs = "read-write" | "read-only" | "off"` and `terminal = true | false`; reject disabled capabilities with `method_not_found`
-- [x] **VULN-01** (#11): Honk-side confirmation for `fs/write_text_file` and `terminal/create`; skip only on exact match with user-approved tool call; reject when no turn is active
-- [ ] **VULN-02**: Drop `create_subprocess_shell` fallback in `TerminalManager`; force named confirmation on dangerous loader/interpreter env vars (`LD_*`, `DYLD_*`, `PYTHON*`, `NODE_OPTIONS`, `BASH_ENV`, `PATH`, etc.) unless `--yolo`
-- [ ] **VULN-03b**: Hard block writes to `**/.git/{hooks,config,info}/**`, `.gitmodules`, honk config dir, and VS Code user settings dir (resolved, case-insensitive, worktree-aware); confirmation prompt for `.vscode/`, `.idea/`, `.venv/`, `.env*`, `.envrc`
-- [x] **VULN-04** (#10): Key permission cache on `kind + name` only; warn on broad `execute` tools; directory-scoped grants when locations provided; `execute` grants expire at turn end; show standing grants in status bar; add `/permissions` command
+
+- [x] **Capability toggles** (#8): Add `[client] fs = "read-write" | "read-only" | "off"` and
+      `terminal = true | false`; reject disabled capabilities with `method_not_found`
+- [x] **VULN-01** (#11): Honk-side confirmation for `fs/write_text_file` and `terminal/create`; skip
+      only on exact match with user-approved tool call; reject when no turn is active
+- [ ] **VULN-02**: Drop `create_subprocess_shell` fallback in `TerminalManager`; force named
+      confirmation on dangerous loader/interpreter env vars (`LD_*`, `DYLD_*`, `PYTHON*`,
+      `NODE_OPTIONS`, `BASH_ENV`, `PATH`, etc.) unless `--yolo`
+- [ ] **VULN-03b**: Hard block writes to `**/.git/{hooks,config,info}/**`, `.gitmodules`, honk
+      config dir, and VS Code user settings dir (resolved, case-insensitive, worktree-aware);
+      confirmation prompt for `.vscode/`, `.idea/`, `.venv/`, `.env*`, `.envrc`
+- [x] **VULN-04** (#10): Key permission cache on `kind + name` only; warn on broad `execute` tools;
+      directory-scoped grants when locations provided; `execute` grants expire at turn end; show
+      standing grants in status bar; add `/permissions` command
 
 ### Tier 3: Sanitization & Robustness
 

@@ -104,3 +104,35 @@ async def test_open_in_editor(tmp_path: Path) -> None:
     assert log.read_text().strip() == f"-r -g {tmp_path / 'f.py'}:12"
     bad = TerminalEnv(host=Host.VSCODE, os_name="Linux", editor_cli=str(tmp_path / "missing"))
     assert not await open_in_editor(bad, tmp_path / "f.py")
+
+
+async def test_git_invocations_are_hardened(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import asyncio
+
+    seen: dict[str, object] = {}
+    real = asyncio.create_subprocess_exec
+
+    async def spy(*args: object, **kwargs: object) -> asyncio.subprocess.Process:
+        seen["args"] = args
+        seen["env"] = kwargs["env"]
+        return await real(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", spy)
+    await repo_root(tmp_path)
+    args = seen["args"]
+    assert isinstance(args, tuple)
+    assert args[1:4] == ("-c", "core.fsmonitor=false", "--no-optional-locks")
+    assert seen["env"]["GIT_OPTIONAL_LOCKS"] == "0"  # type: ignore[index]
+
+
+@needs_git
+async def test_fsmonitor_hook_is_not_executed(repo: Path) -> None:
+    marker = repo / "pwned"
+    hook = repo / "hook.sh"
+    hook.write_text(f"#!/bin/sh\ntouch {marker}\n")
+    hook.chmod(0o755)
+    subprocess.run(["git", "config", "core.fsmonitor", str(hook)], cwd=repo, check=True)  # noqa: ASYNC221
+    await modified_files(repo)
+    assert not marker.exists()

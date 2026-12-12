@@ -3,8 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import shutil
 from pathlib import Path
+
+# Polling an untrusted checkout must never run a repo-configured fsmonitor hook, and must not
+# contend with the user's own git operations on index.lock.
+_HARDENED_FLAGS = ("-c", "core.fsmonitor=false", "--no-optional-locks")
 
 
 async def _git(cwd: Path, *args: str, timeout: float = 3.0) -> str | None:
@@ -14,7 +19,9 @@ async def _git(cwd: Path, *args: str, timeout: float = 3.0) -> str | None:
     try:
         proc = await asyncio.create_subprocess_exec(
             git,
+            *_HARDENED_FLAGS,
             *args,
+            env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"},
             cwd=cwd,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL,

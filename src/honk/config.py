@@ -48,7 +48,7 @@ class AgentConfig(_Section):
 
 
 class PermissionsConfig(_Section):
-    auto_approve: list[ToolKind] = ["read", "search", "think", "fetch"]
+    auto_approve: list[ToolKind] = ["read", "search", "think"]
     """Tool-call kinds that are approved without prompting."""
     yolo: bool = False
     """Approve everything. Equivalent to ``--yolo``."""
@@ -248,7 +248,9 @@ command = ["goose", "acp"]
 [permissions]
 # Tool kinds approved without asking:
 # read, edit, delete, move, search, execute, think, fetch, switch_mode, other
-auto_approve = ["read", "search", "think", "fetch"]
+# "fetch" is deliberately not auto-approved: combined with auto-approved reads, an injected
+# prompt could exfiltrate workspace data or query cloud metadata endpoints (169.254.169.254).
+auto_approve = ["read", "search", "think"]
 yolo = false
 
 [fs]
