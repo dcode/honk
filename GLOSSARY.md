@@ -41,11 +41,13 @@ Terms used in honk's code, issues and docs. Use these words, not synonyms.
 
 **Protected Path**
 : A path honk never writes through Client RPCs, whatever the user approves (for example
-  `.git/hooks`, `.git/config`, honk's own config) (#13).
+  `.git/{hooks,config,info}` including a worktree's or submodule's, `.gitmodules`, honk's own
+  config, VS Code `User/` settings) (#13). Even `--yolo` doesn't unlock it.
 
 **Sensitive Path**
 : A path honk writes only after an explicit confirmation naming it (for example
-  `.vscode/`, `.env*`) (#13).
+  `.vscode/`, `.idea/`, `.venv/`, `.env*`, `.envrc`) (#13). Only Allow once or Deny: no
+  Standing Grant or `auto_approve`; `--yolo` skips it.
 
 **MCP App**
 : An interactive HTML UI an MCP server attaches to a tool result. Goose marks it with

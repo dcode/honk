@@ -34,6 +34,13 @@
   (exact Prior Approval, `auto_approve`, Standing Grant or `--yolo`); "Always" no longer
   reaches the agent. Next: #12 (env vars, shell fallback) and #13 (protected paths) build
   on #11's local confirmation; then #18 (MCP Apps bridge) is unblocked.
+- _2026-12-12_ — #13 Protected Path hard blocks and Sensitive Path confirmations
+  (`agent/paths.py`): `fs/write_text_file` and `session/request_permission` both classify the
+  paths involved (symlinks resolved, case-folded on macOS/Windows, git worktree/submodule
+  common dir). Protected → `invalid_params` / auto-reject even under `--yolo`; Sensitive →
+  one-off Allow once / Deny that `auto_approve` and Standing Grants can't skip. Not covered:
+  an agent's own file tools (ADR-0001), and the confirmation dialog doesn't yet say _why_ a
+  path is Sensitive.
 - _2026-11-29_ — MCP Apps (tracking #16). Phase 1 (#17) merged in dcode/honk#19:
   honk detects Goose's `tool_call_update._meta.goose.mcpApp`, marks the tool call
   "🧩 interactive app available", and adds `/app` (list; opening explains it isn't supported yet)

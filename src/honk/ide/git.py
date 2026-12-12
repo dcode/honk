@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import os
 import shutil
+import subprocess
 from pathlib import Path
 
 # Polling an untrusted checkout must never run a repo-configured fsmonitor hook, and must not
@@ -67,3 +68,30 @@ async def modified_files(cwd: Path, limit: int = 20) -> list[Path]:
     if not out:
         return []
     return parse_porcelain_z(out, root)[:limit]
+
+
+def common_dir(cwd: Path, timeout: float = 3.0) -> Path | None:
+    """The repository's git common directory (shared by worktrees; a submodule's real dir).
+
+    Synchronous and hardened like :func:`_git`; meant to run once at session start.
+    """
+    git = shutil.which("git")
+    if git is None:
+        return None
+    try:
+        proc = subprocess.run(
+            [git, *_HARDENED_FLAGS, "rev-parse", "--git-common-dir"],
+            env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"},
+            cwd=cwd,
+            capture_output=True,
+            stdin=subprocess.DEVNULL,
+            timeout=timeout,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    out = proc.stdout.decode("utf-8", "replace").strip()
+    if proc.returncode != 0 or not out:
+        return None
+    path = Path(out)
+    return (path if path.is_absolute() else cwd / path).resolve()

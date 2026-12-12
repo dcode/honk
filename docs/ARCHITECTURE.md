@@ -47,8 +47,9 @@ config.py:      pydantic models loaded from TOML
   event loop every ~12 ms during a burst so input and repaints keep running.
 - **Client RPCs are an authorization boundary** (ADR-0001). Each `fs/*` / `terminal/*`
   handler checks, in order: `[client]` capability (`method_not_found`), the **Active-Turn
-  gate** (no read/write/terminal-create outside a Turn), the workspace path rules, then
-  authorization. Writes and new terminals need a matching **Prior Approval** or honk's own
+  gate** (no read/write/terminal-create outside a Turn), the workspace path rules, the
+  **Protected/Sensitive Path** class (`agent/paths.py`, below), then authorization. Writes and
+  new terminals need a matching **Prior Approval** or honk's own
   decision: policy (`auto_approve`, Standing Grant, `--yolo`) or a local prompt showing the
   diff against disk / the command, args, cwd and env. Prior Approvals are recorded when the
   user approves a `session/request_permission`, judged against the tool call as merged from
@@ -60,6 +61,17 @@ config.py:      pydantic models loaded from TOML
   revoked via `/permissions`), `--yolo`/`/yolo` approves everything. Anything honk approves,
   including the user's "Always", goes to the agent as `allow_once`, so the agent never
   persists rules of its own.
+- **Protected and Sensitive Paths** (#13, `agent/paths.py`). A **Protected Path** (git
+  `hooks`/`config`/`info` in any `.git`, the repo's git common directory so worktrees and
+  submodules are covered, `.gitmodules`, honk's own config, VS Code `User/` settings) is
+  refused by `fs/write_text_file` with `invalid_params`, and a mutating
+  `session/request_permission` that names one is answered "no" without a prompt, even under
+  `--yolo`. A **Sensitive Path** (`.vscode/`, `.idea/`, `.venv/`, `.env*`, `.envrc`) always
+  needs a one-off Allow once / Deny: `auto_approve` and Standing Grants don't apply, only
+  `--yolo` skips it. A path is classified as given *and* with symlinks resolved (the stricter
+  wins), names are case-folded on macOS and Windows, and the git common directory is looked
+  up once per session (`ide/git.py::common_dir`). Limit: it covers honk's Client RPCs only,
+  not an agent's own file tools.
 - **fs sandbox**: client `fs/*` requests must be absolute paths inside the workspace unless
   `[fs].allow_outside_workspace`. (Goose's own developer tools edit files directly and are not
   covered by this; they are governed by the permission prompts.)
@@ -77,7 +89,7 @@ config.py:      pydantic models loaded from TOML
 
 ## Rate-limit proxy (#24, ADR-0003)
 
-```
+```text
 goose (honk / Obsidian) ──HTTP──► proxy/server.py ──HTTPS (CONNECT via HTTPS_PROXY)──► gateway
                                    │  proxy/http.py     request/response plumbing
                                    │  proxy/usage.py    estimate request, parse usage (JSON/SSE)

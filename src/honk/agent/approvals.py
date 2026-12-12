@@ -33,6 +33,13 @@ PATH_KEYS = ("path", "file_path", "filepath", "file", "filename", "target_file")
 CONTENT_KEYS = ("content", "new_text", "newText", "file_text", "new_content", "text")
 REPLACE_KEYS = (("old_str", "new_str"), ("old_string", "new_string"), ("oldText", "newText"))
 
+# Further input keys naming a file: sources and destinations of moves/copies, and lists.
+EXTRA_PATH_KEYS = (
+    "source", "src", "from", "old_path", "source_path", "from_path",
+    "destination", "dest", "new_path", "new_file_path", "to", "target",
+)  # fmt: skip
+PATH_LIST_KEYS = ("paths", "files", "file_paths")
+
 MERGED_FIELDS = ("title", "name", "kind", "status", "content", "locations", "raw_input")
 MAX_READ_BYTES = 2 * 1024 * 1024
 
@@ -172,6 +179,19 @@ def targets_for(tool_call: ToolCallUpdate, cwd: Path) -> list[Target]:
         ):
             targets.append(edit)
     return targets
+
+
+def call_paths(tool_call: ToolCallUpdate, cwd: Path) -> list[Path]:
+    """Every file path a tool call names: locations, diffs and path-like input fields."""
+    raws = [loc.path for loc in tool_call.locations or []]
+    raws += [item.path for item in tool_call.content or [] if getattr(item, "type", None) == "diff"]
+    if isinstance(tool_call.raw_input, dict):
+        data = cast("dict[str, object]", tool_call.raw_input)
+        raws += [v for k in (*PATH_KEYS, *EXTRA_PATH_KEYS) if isinstance(v := data.get(k), str)]
+        for key in PATH_LIST_KEYS:
+            if isinstance(items := data.get(key), list):
+                raws += [v for v in cast("list[object]", items) if isinstance(v, str)]
+    return [_resolve(raw, cwd) for raw in raws]
 
 
 class ToolCallTracker:
