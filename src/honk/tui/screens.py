@@ -25,6 +25,7 @@ if TYPE_CHECKING:
 # Rows the dialog needs besides the detail pane: heading (+margin), the "more"
 # line, buttons (+margin), padding and border, plus a little screen margin.
 DIALOG_CHROME_ROWS = 16
+WARNING_ROWS = 3  # a forced-confirmation warning wraps to about two lines plus a margin
 MIN_DETAIL_ROWS = 3
 
 OPTION_VARIANT = {
@@ -68,11 +69,13 @@ class PermissionScreen(ModalScreen[str | None]):
         *,
         cwd: Path | None = None,
         always_note: str | None = None,
+        warning: str | None = None,
     ) -> None:
         super().__init__(classes="permission-screen")
         self.tool_call = tool_call
         self.options = options
         self.always_note = always_note
+        self.warning = warning
         self.detail = build_detail(tool_call, cwd or Path.cwd())
 
     @property
@@ -83,6 +86,8 @@ class PermissionScreen(ModalScreen[str | None]):
     def compose(self) -> ComposeResult:
         with Vertical(id="permission-dialog"):
             yield Static("The agent asks for permission", id="permission-heading")
+            if self.warning:  # forced confirmations, e.g. Dangerous Variables (#12)
+                yield Static(self.warning, id="permission-warning")
             with DetailScroll(id="permission-detail"):
                 yield Static(self.detail, id="permission-body")
             yield Static("", id="permission-more")
@@ -114,7 +119,8 @@ class PermissionScreen(ModalScreen[str | None]):
 
     def _fit_detail(self) -> None:
         """Cap the detail pane so the options are always on screen, however long it is."""
-        rows = max(MIN_DETAIL_ROWS, self.size.height - DIALOG_CHROME_ROWS)
+        chrome = DIALOG_CHROME_ROWS + (WARNING_ROWS if self.warning else 0)
+        rows = max(MIN_DETAIL_ROWS, self.size.height - chrome)
         self.scroller.styles.max_height = rows
         self.call_after_refresh(self._update_more)
 

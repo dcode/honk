@@ -11,7 +11,15 @@
   Embed / Link only / Cancel modal on submit (`--yolo` embeds). Credential patterns live in
   `agent/paths.py` next to the Sensitive/Protected Path rules. The threat-model table on
   dcode/honk#30 needs a VULN-06 row update once both land.
-
+- _2026-12-12_ — #12 (VULN-02) on `feat/12-direct-exec-env` (draft PR). `terminal/create`
+  always uses `create_subprocess_exec`. A whole command line with no `args` is split into
+  words (`shlex` on POSIX, whitespace on Windows) and the dialog shows the resulting argv; a
+  line using shell syntax (pipes, `;`, redirections, `$`, globs, ...) is refused with
+  `invalid_params` so the agent resends it as `command` + `args` (or an explicit `sh -c`).
+  Dangerous Variables (`agent/envvars.py`, a best-effort denylist plus any `PATH` change)
+  force an Allow once / Deny naming them, on both `terminal/create` and
+  `session/request_permission`; only `--yolo` skips it. Follow-up: update the threat-model
+  table on dcode/honk#30. Not yet tried against real goose: check that it sends `args`.
 - _2026-11-30_ — #24 rate-limit proxy implemented on `feat/24-rate-limit-proxy` (PR open).
   Usage:
   - `honk proxy serve` (or `install-launchd` on macOS) with `[proxy] upstream` set.
@@ -118,7 +126,7 @@ flowchart TD
       `terminal = true | false`; reject disabled capabilities with `method_not_found`
 - [x] **VULN-01** (#11): Honk-side confirmation for `fs/write_text_file` and `terminal/create`; skip
       only on exact match with user-approved tool call; reject when no turn is active
-- [ ] **VULN-02**: Drop `create_subprocess_shell` fallback in `TerminalManager`; force named
+- [x] **VULN-02** (#12): Drop `create_subprocess_shell` fallback in `TerminalManager`; force named
       confirmation on dangerous loader/interpreter env vars (`LD_*`, `DYLD_*`, `PYTHON*`,
       `NODE_OPTIONS`, `BASH_ENV`, `PATH`, etc.) unless `--yolo`
 - [ ] **VULN-03b**: Hard block writes to `**/.git/{hooks,config,info}/**`, `.gitmodules`, honk

@@ -10,6 +10,7 @@ import asyncio
 import contextlib
 import itertools
 import logging
+import shlex
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
@@ -59,9 +60,10 @@ from honk.agent.approvals import (
     exec_target,
     targets_for,
 )
+from honk.agent.envvars import dangerous_env, raw_env, warning_for
 from honk.agent.grants import GrantStore, grant_for
 from honk.agent.paths import PathClass, PathPolicy
-from honk.agent.terminals import TerminalError, TerminalManager
+from honk.agent.terminals import ShellSyntaxError, TerminalError, TerminalManager, command_argv
 from honk.config import default_config_path
 
 if TYPE_CHECKING:
@@ -122,6 +124,7 @@ class ClientEvents(Protocol):
         options: list[PermissionOption],
         *,
         always_note: str | None = None,
+        warning: str | None = None,
     ) -> PermissionDecision: ...
 
     def on_file_written(self, path: Path) -> None: ...
@@ -153,18 +156,20 @@ class PermissionPolicy:
         options: list[PermissionOption],
         *,
         path_class: PathClass = PathClass.ORDINARY,
+        confirm: bool = False,
     ) -> str | None:
         """The option to answer with unprompted, if policy allows it.
 
-        A Sensitive Path (#13) needs the user's confirmation: only ``--yolo`` skips it,
-        not ``auto_approve`` or a Standing Grant.
+        A Sensitive Path (#13) or another forced confirmation (*confirm*: Dangerous
+        Variables, #12) needs the user: only ``--yolo`` skips it, not ``auto_approve``
+        or a Standing Grant.
         """
         once = self.once_option(options)
         if once is None:
             return None  # never auto-answer with allow_always: the agent would persist it
         if self.yolo:
             return once
-        if path_class is PathClass.SENSITIVE:
+        if confirm or path_class is PathClass.SENSITIVE:
             return None
         if (tool_call.kind or "other") in self.auto_kinds or self.grants.find(
             tool_call, self.cwd
@@ -177,12 +182,15 @@ class PermissionPolicy:
         tool_call: ToolCallUpdate,
         options: list[PermissionOption],
         path_class: PathClass = PathClass.ORDINARY,
+        *,
+        confirm: bool = False,
     ) -> list[PermissionOption]:
         """Options to show: no "Always" when the call can't be granted (no name, etc.).
 
-        A Sensitive Path (#13) is confirmed one time at a time: Allow once or Deny only.
+        A Sensitive Path (#13) or another forced confirmation (#12) is confirmed one
+        time at a time: Allow once or Deny only.
         """
-        if path_class is PathClass.SENSITIVE:
+        if confirm or path_class is PathClass.SENSITIVE:
             return [o for o in options if o.kind in ("allow_once", "reject_once")]
         if grant_for(tool_call, self.cwd) is not None:
             return options
@@ -300,18 +308,24 @@ class HonkClient:
         path_class = self._class_of_call(tool_call)
         if path_class is PathClass.PROTECTED:
             return self._reject(tool_call, options)
-        if (auto := self.policy.auto_option(tool_call, options, path_class=path_class)) is not None:
+        flagged = dangerous_env(raw_env(tool_call.raw_input))  # #12
+        auto = self.policy.auto_option(
+            tool_call, options, path_class=path_class, confirm=bool(flagged)
+        )
+        if auto is not None:
             self.approvals.add(targets_for(tool_call, self.workspace))
             return RequestPermissionResponse(
                 outcome=AllowedOutcome(outcome="selected", option_id=auto)
             )
-        shown = self.policy.offerable(tool_call, options, path_class)
+        shown = self.policy.offerable(tool_call, options, path_class, confirm=bool(flagged))
         note = (
             self.policy.always_note(tool_call)
             if any(o.kind == "allow_always" for o in shown)
             else None
         )
-        decision = await self.events.ask_permission(tool_call, shown, always_note=note)
+        decision = await self.events.ask_permission(
+            tool_call, shown, always_note=note, warning=warning_for(flagged) if flagged else None
+        )
         chosen = next((o for o in shown if o.option_id == decision.option_id), None)
         if chosen is None:
             return RequestPermissionResponse(outcome=DeniedOutcome(outcome="cancelled"))
@@ -346,20 +360,33 @@ class HonkClient:
         tool_call: ToolCallUpdate,
         method: str,
         path_class: PathClass = PathClass.ORDINARY,
+        *,
+        flagged_env: list[str] | None = None,
     ) -> None:
         """honk's own authorization for a client RPC (ADR-0001, #11).
 
         Allowed by policy (auto_approve, Standing Grant, --yolo) or by the user in the
-        permission dialog; otherwise the RPC fails with ``invalid_params``.
+        permission dialog; otherwise the RPC fails with ``invalid_params``. A Sensitive
+        Path (#13) or Dangerous Variables (*flagged_env*, #12) force a one-off Allow once
+        / Deny that only ``--yolo`` skips.
         """
-        if self.policy.auto_option(tool_call, LOCAL_OPTIONS, path_class=path_class) is None:
-            shown = self.policy.offerable(tool_call, LOCAL_OPTIONS, path_class)
+        confirm = bool(flagged_env)
+        auto = self.policy.auto_option(
+            tool_call, LOCAL_OPTIONS, path_class=path_class, confirm=confirm
+        )
+        if auto is None:
+            shown = self.policy.offerable(tool_call, LOCAL_OPTIONS, path_class, confirm=confirm)
             note = (
                 self.policy.always_note(tool_call)
                 if any(o.kind == "allow_always" for o in shown)
                 else None
             )
-            decision = await self.events.ask_permission(tool_call, shown, always_note=note)
+            decision = await self.events.ask_permission(
+                tool_call,
+                shown,
+                always_note=note,
+                warning=warning_for(flagged_env) if flagged_env else None,
+            )
             chosen = next((o for o in shown if o.option_id == decision.option_id), None)
             if chosen is None or chosen.kind not in ("allow_once", "allow_always"):
                 raise RequestError.invalid_params({"method": method, "reason": "denied by user"})
@@ -496,27 +523,41 @@ class HonkClient:
         self._require("terminal", "terminal/create")
         self._require_turn("terminal/create")
         workdir = self._check_path(cwd) if cwd else self.workspace
+        try:
+            # Never a shell (#12): this argv is what's shown and exactly what runs.
+            argv = command_argv(command, args)
+        except ShellSyntaxError as exc:
+            raise RequestError.invalid_params(
+                {"method": "terminal/create", "reason": str(exc)}
+            ) from None
         env_pairs = [(e.name, e.value) for e in env or []]
-        if not self.approvals.consume(exec_target(command, args, workdir, env_pairs)):
+        # Dangerous Variables (#12) are confirmed every time: a Prior Approval doesn't
+        # count, nor do auto_approve or a Standing Grant; only --yolo skips it.
+        flagged = dangerous_env(env_pairs)
+        if flagged or not self.approvals.consume(exec_target(command, args, workdir, env_pairs)):
+            raw_input: dict[str, Any] = {
+                "command": argv[0],
+                "args": argv[1:],
+                "cwd": str(workdir),
+                "env": dict(env_pairs),
+            }
+            if argv != [command, *(args or [])]:
+                raw_input["split_from"] = command  # the agent sent one command line
             await self._authorize_locally(
                 self._local_call(
                     kind="execute",
                     name="terminal/create",
-                    title=f"Run {' '.join([command, *(args or [])])}",
+                    title=f"Run {shlex.join(argv)}",
                     locations=[ToolCallLocation(path=str(workdir))],
-                    raw_input={
-                        "command": command,
-                        "args": list(args or []),
-                        "cwd": str(workdir),
-                        "env": dict(env_pairs),
-                    },
+                    raw_input=raw_input,
                 ),
                 "terminal/create",
+                flagged_env=flagged,
             )
         try:
             term = await self.terminals.create(
-                command,
-                args,
+                argv[0],
+                argv[1:],
                 cwd=workdir,
                 env={e.name: e.value for e in env or []},
                 output_byte_limit=output_byte_limit,

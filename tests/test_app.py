@@ -791,3 +791,40 @@ def test_attachment_screen_detail(
     monkeypatch.setattr(Path, "home", lambda: outside.parent)
     assert display_path(outside, workspace) == str(Path("~") / "outside.txt")
     assert display_path(workspace / "a.py", workspace) == "a.py"
+
+
+async def test_dangerous_env_dialog(config: Config, workspace: Path) -> None:
+    """#12: a forced Allow once / Deny naming the variables, even with auto_approve."""
+    cfg = config.model_copy(
+        update={"permissions": PermissionsConfig(auto_approve=["read", "execute"])}
+    )
+    app = make_app(cfg, workspace)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await wait_for(pilot, lambda: app.ready)
+        await submit(pilot, "term A=1 python3 -c print(1)")  # benign env: auto-approved
+        # The fake agent waits for the command to exit: let the Turn end before the next
+        # prompt, or it is answered "Agent is busy" (seen on slow Windows runners).
+        await wait_for(pilot, lambda: "term-1" in notices(app) and not app.busy)
+        await submit(pilot, "term LD_PRELOAD=/x.so A=1 python3 -c print(2)")
+        await wait_for(pilot, lambda: isinstance(app.screen, PermissionScreen))
+        screen = app.screen
+        assert isinstance(screen, PermissionScreen)
+        warning = str(screen.query_one("#permission-warning", Static).render())
+        assert "LD_PRELOAD" in warning
+        assert "A=1" not in warning
+        assert [str(b.label) for b in screen.query(Button)] == ["1. Allow once", "2. Deny"]
+        assert "⚠ LD_PRELOAD=/x.so" in screen.detail_text
+        await pilot.press("2")  # Deny
+        await wait_for(pilot, lambda: not app.busy)
+        assert "term-2" not in notices(app)
+
+
+async def test_dangerous_env_under_yolo(config: Config, workspace: Path) -> None:
+    cfg = config.model_copy(update={"permissions": PermissionsConfig(yolo=True)})
+    app = make_app(cfg, workspace)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await wait_for(pilot, lambda: app.ready)
+        await submit(pilot, "term LD_PRELOAD= python3 -c print(3)")
+        await wait_for(pilot, lambda: "term-1" in notices(app))
+        assert not isinstance(app.screen, PermissionScreen)
+        assert "⚠ yolo" in status(app)

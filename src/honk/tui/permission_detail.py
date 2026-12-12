@@ -9,13 +9,16 @@ Pure functions so the security-relevant parts are testable without a UI:
   bidi overrides) are made visible instead of being rendered, so a payload can't
   hide or reorder text;
 * diffs computed against disk only read regular files up to a size cap, so a path
-  like a FIFO or ``/dev/zero`` can't hang the dialog.
+  like a FIFO or ``/dev/zero`` can't hang the dialog;
+* every requested environment variable is listed, Dangerous Variables marked, with a
+  changed ``PATH`` shown entry by entry (#12).
 """
 
 from __future__ import annotations
 
 import difflib
 import json
+import os
 import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
@@ -29,6 +32,7 @@ if TYPE_CHECKING:
     from acp.schema import ToolCallUpdate
 
 from honk.agent.approvals import CONTENT_KEYS, PATH_KEYS, REPLACE_KEYS
+from honk.agent.envvars import dangerous_env, inherited_value, is_lookup_name, raw_env
 
 MAX_DIFF_SOURCE_BYTES = 2 * 1024 * 1024
 
@@ -177,11 +181,32 @@ def _append_diff(out: Text, diff: str) -> None:
         out.append("\n")
 
 
+def _append_env(out: Text, env: list[tuple[str, str]]) -> None:
+    """Every requested variable; Dangerous Variables marked, PATH changes itemized (#12)."""
+    flagged = set(dangerous_env(env))
+    out.append(f"\nEnvironment overrides ({len(env)})\n", style="bold underline")
+    for name, value in env:
+        old = inherited_value(name)
+        line = f"{'⚠ ' if name in flagged else '  '}{visible(name)}={visible(value)}"
+        out.append(line, style="bold red" if name in flagged else "")
+        out.append(f"  ({'new' if old is None else 'replaces the inherited value'})\n", "dim")
+        if is_lookup_name(name) and old is not None and old != value:
+            before, after = old.split(os.pathsep), value.split(os.pathsep)
+            for entry in after:
+                if entry not in before:
+                    out.append(f"      + {visible(entry)}\n", style="green")
+            for entry in before:
+                if entry not in after:
+                    out.append(f"      - {visible(entry)}\n", style="red")
+
+
 def build_detail(tool_call: ToolCallUpdate, cwd: Path) -> Text:
     out = Text()
     if tool_call.raw_input is not None:
         out.append("Input (exactly as sent by the agent)\n", style="bold underline")
         out.append(visible(_raw_input_text(tool_call.raw_input)) + "\n", style="")
+    if env := raw_env(tool_call.raw_input):
+        _append_env(out, env)
     for preview in edit_previews(tool_call, cwd):
         origin = "from the agent" if preview.source == "agent" else "computed by honk against disk"
         out.append(f"\nChange to {visible(preview.path)} ({origin})\n", style="bold underline")

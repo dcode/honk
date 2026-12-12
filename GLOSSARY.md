@@ -59,6 +59,13 @@ Terms used in honk's code, issues and docs. Use these words, not synonyms.
   Sensitive or Protected Path. It is shown as `⚠` and never embedded without the user choosing
   Embed (or `--yolo`) (#14). *Avoid:* "unsafe mention".
 
+**Dangerous Variable**
+: An environment variable in a command's requested `env` that can change what actually runs:
+  loader, shell-startup, interpreter and git variables (`LD_*`, `DYLD_*`, `BASH_ENV`,
+  `PYTHON*`, `NODE_OPTIONS`, `GIT_CONFIG*`, ...) or a changed `PATH` (#12). Forces an Allow
+  once / Deny naming it; no `auto_approve`, Standing Grant or Prior Approval; `--yolo` skips
+  it. The list is best-effort.
+
 **MCP App**
 : An interactive HTML UI an MCP server attaches to a tool result. Goose marks it with
   `_meta.goose.mcpApp` on the `tool_call_update` (#16).
