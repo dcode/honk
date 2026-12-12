@@ -72,6 +72,17 @@ config.py:      pydantic models loaded from TOML
   wins), names are case-folded on macOS and Windows, and the git common directory is looked
   up once per session (`ide/git.py::common_dir`). Limit: it covers honk's Client RPCs only,
   not an agent's own file tools.
+- **`@mentions` are confined to the workspace** (#14, VULN-06). `agent/prompt.py::parse_mentions`
+  classifies each existing mention against the session's `PathPolicy`: it is embedded
+  automatically only if, both as typed and with symlinks resolved, it is inside the workspace
+  and is not a Credential Path (`PathPolicy.is_credential`), Sensitive Path or Protected Path.
+  Otherwise it is a **Flagged mention** with a reason. The TUI previews mentions in the context
+  bar as the user types (`📎`/`⚠`) and, on submit, shows `AttachmentScreen` for flagged ones:
+  Embed, Link only (`resource_link`, file not read) or Cancel (draft restored; Cancel has
+  focus). `--yolo` embeds without asking. The parse shown to the user is the one sent
+  (`build_prompt(parts=…)`); only the resolved path is read. Limits: a file swapped between
+  submit and send is not re-checked; a link still tells the agent the path, and the agent's own
+  tools can read it.
 - **fs sandbox**: client `fs/*` requests must be absolute paths inside the workspace unless
   `[fs].allow_outside_workspace`. (Goose's own developer tools edit files directly and are not
   covered by this; they are governed by the permission prompts.)
