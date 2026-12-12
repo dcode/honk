@@ -7,6 +7,11 @@
 * **Sensitive Path**: written only after an explicit one-off confirmation (``--yolo``
   excepted): ``.vscode/``, ``.idea/``, ``.venv/``, ``.env*`` and ``.envrc``.
 
+* **Credential path** (#14): never *embedded* from an ``@mention`` without asking:
+  ``.ssh/``, ``.aws/``, ``.gnupg/``, ``.kube/``, ``.config/gcloud/``,
+  ``.docker/config.json``, ``.netrc``, ``.npmrc``, ``.pypirc``, ``.git-credentials`` and
+  ``*.pem``, ``*.key``, ``*.p12``, ``*.pfx``. Matched case-insensitively everywhere.
+
 A path is classified both as given (absolute, ``..`` collapsed) and with symlinks
 resolved, and the stricter result wins, so neither a symlink into a protected directory
 nor one out of a sensitive directory slips through. Names are compared case-insensitively
@@ -31,6 +36,8 @@ if TYPE_CHECKING:
 
 CASE_INSENSITIVE = sys.platform in ("darwin", "win32")
 
+type Parts = tuple[str, ...]
+
 GIT_PROTECTED = frozenset({"hooks", "config", "info"})
 SENSITIVE_DIRS = frozenset({".vscode", ".idea", ".venv"})
 # Editors whose per-user settings live in ``<name>/User``.
@@ -39,15 +46,19 @@ VSCODE_FAMILY = frozenset(
 )
 # Remote/server installs keep them in ``<name>/data/User``.
 VSCODE_SERVER = frozenset({".vscode-server", ".vscode-server-insiders"})
+# Credential stores an @mention never embeds without asking (#14). Lower case.
+CREDENTIAL_DIRS = frozenset({".ssh", ".aws", ".gnupg", ".kube"})
+CREDENTIAL_NAMES = frozenset({".netrc", ".npmrc", ".pypirc", ".git-credentials"})
+CREDENTIAL_SUFFIXES = (".pem", ".key", ".p12", ".pfx")
+CREDENTIAL_DIR_SEQUENCES: tuple[Parts, ...] = ((".config", "gcloud"),)
+"""Directories named by more than one component; everything below them matches."""
+CREDENTIAL_FILE_SEQUENCES: tuple[Parts, ...] = ((".docker", "config.json"),)
 
 
 class PathClass(enum.IntEnum):
     ORDINARY = 0
     SENSITIVE = 1
     PROTECTED = 2
-
-
-type Parts = tuple[str, ...]
 
 
 def _fold(text: str) -> str:
@@ -126,10 +137,46 @@ class PathPolicy:
             return PathClass.SENSITIVE
         return PathClass.ORDINARY
 
-    def _is_sensitive(self, parts: Parts) -> bool:
-        # A project that happens to live under ``~/.venv`` isn't sensitive as a whole.
+    def contains(self, path: Path) -> bool:
+        """Inside the workspace both as given and with symlinks resolved."""
+        lexical = _absolute(path)
+        return all(
+            _is_under(_parts(p), self._workspace_parts) for p in (lexical, lexical.resolve())
+        )
+
+    def is_credential(self, path: Path) -> bool:
+        """A credential store (#14), as given or with symlinks resolved."""
+        lexical = _absolute(path)
+        return any(self._is_credential(_parts(p)) for p in (lexical, lexical.resolve()))
+
+    def _below(self, parts: Parts) -> Parts:
+        """Components below the workspace, or all of them for a path outside it.
+
+        A project that happens to live under ``~/.venv`` or ``~/.aws`` isn't sensitive
+        as a whole.
+        """
         inside = _is_under(parts, self._workspace_parts)
-        below = parts[len(self._workspace_parts) :] if inside else parts
+        return parts[len(self._workspace_parts) :] if inside else parts
+
+    def _is_credential(self, parts: Parts) -> bool:
+        below = tuple(p.casefold() for p in self._below(parts))
+        if not below:
+            return False
+        name = below[-1]
+        if name in CREDENTIAL_NAMES or name.endswith(CREDENTIAL_SUFFIXES):
+            return True
+        if any(p in CREDENTIAL_DIRS for p in below):
+            return True
+        if any(below[-len(seq) :] == seq for seq in CREDENTIAL_FILE_SEQUENCES):
+            return True
+        return any(
+            below[i : i + len(seq)] == seq
+            for seq in CREDENTIAL_DIR_SEQUENCES
+            for i in range(len(below))
+        )
+
+    def _is_sensitive(self, parts: Parts) -> bool:
+        below = self._below(parts)
         return any(p in SENSITIVE_DIRS for p in below) or (
             bool(below) and below[-1].startswith(".env")
         )

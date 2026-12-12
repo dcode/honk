@@ -49,6 +49,16 @@ Terms used in honk's code, issues and docs. Use these words, not synonyms.
   `.vscode/`, `.idea/`, `.venv/`, `.env*`, `.envrc`) (#13). Only Allow once or Deny: no
   Standing Grant or `auto_approve`; `--yolo` skips it.
 
+**Credential Path**
+: A path that looks like a secret store: `.ssh/`, `.aws/`, `.gnupg/`, `.kube/`,
+  `.config/gcloud/`, `.docker/config.json`, `.netrc`, `.npmrc`, `.pypirc`, `.git-credentials`,
+  `*.pem`, `*.key`, `*.p12`, `*.pfx` (#14). Only `@mention` attachments use it.
+
+**Flagged mention**
+: An `@mention` that resolves (symlinks followed) outside the workspace, or to a Credential,
+  Sensitive or Protected Path. It is shown as `⚠` and never embedded without the user choosing
+  Embed (or `--yolo`) (#14). *Avoid:* "unsafe mention".
+
 **MCP App**
 : An interactive HTML UI an MCP server attaches to a tool result. Goose marks it with
   `_meta.goose.mcpApp` on the `tool_call_update` (#16).

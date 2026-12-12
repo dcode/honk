@@ -14,17 +14,19 @@ from textual import on, work
 from textual.app import App, ComposeResult, SystemCommand
 from textual.binding import Binding, BindingType
 from textual.containers import VerticalScroll
-from textual.widgets import Footer, Static
+from textual.widgets import Footer, Static, TextArea
 
 from honk import prefs
 from honk.agent.apps import parse_mcp_app
 from honk.agent.client import PermissionDecision
-from honk.agent.prompt import build_prompt
+from honk.agent.prompt import Mention, PromptParts, build_prompt, parse_mentions
 from honk.agent.session import AgentSession, AgentStartError
 from honk.ide import EditorSnapshot, collect_context, open_in_editor
 from honk.proxy.client import fetch_usage, model_notes, status_line
 from honk.tui.commands import CommandRouter
 from honk.tui.screens import (
+    AttachChoice,
+    AttachmentScreen,
     ModelPickerScreen,
     PermissionScreen,
     QuitDecision,
@@ -102,6 +104,8 @@ class HonkApp(App[None]):
         self.apps: list[McpApp] = []
         """MCP Apps seen on tool results this session, in order (#17)."""
         self.snapshot: EditorSnapshot | None = None
+        self.mention_preview: list[Mention] = []
+        """``@mentions`` in the prompt being typed, shown in the context bar (#14)."""
         self.busy = False
         self.ready = False
         self.usage: tuple[int, int] | None = None
@@ -190,10 +194,20 @@ class HonkApp(App[None]):
             return
         bar = found.first(Static)
         snap = self.snapshot
-        if snap is None or snap.is_empty():
-            bar.update(Text("@file to attach · /help for commands", style="dim"))
-            return
         text = Text()
+        for m in self.mention_preview:
+            if m.flagged:
+                text.append(f"⚠ @{m.raw} ({m.reason})", style="bold yellow")
+            else:
+                text.append(f"📎 @{m.raw}", style="bold")
+            text.append("  ")
+        if snap is None or snap.is_empty():
+            if not text:
+                text.append("@file to attach · /help for commands", style="dim")
+            bar.update(text)
+            return
+        if text:
+            text.append("│ ", style="dim")
         if (active := snap.active) is not None:
             try:
                 rel = active.relative_to(self.cwd)
@@ -259,6 +273,22 @@ class HonkApp(App[None]):
         self.refresh_status()
 
     # ================================================================ input
+    @property
+    def yolo(self) -> bool:
+        return self.session.client.policy.yolo
+
+    def parse_mentions(self, text: str) -> PromptParts:
+        return parse_mentions(text, self.cwd, self.session.client.paths)
+
+    @on(TextArea.Changed, "#prompt")
+    def preview_mentions(self, event: TextArea.Changed) -> None:
+        """Show what will be attached before it is sent (#14)."""
+        text = event.text_area.text
+        mentions = self.parse_mentions(text).mentions if "@" in text else []
+        if mentions != self.mention_preview:
+            self.mention_preview = mentions
+            self._render_context_bar()
+
     @on(PromptInput.Submitted)
     async def handle_submit(self, event: PromptInput.Submitted) -> None:
         value = event.value
@@ -274,7 +304,31 @@ class HonkApp(App[None]):
         if self.busy:
             await self.notice("Agent is busy — press Esc to cancel the current turn.", "warning")
             return
-        self.run_prompt(value)
+        parts = self.parse_mentions(value)
+        if not parts.flagged or self.yolo:
+            self.run_prompt(value, parts, embed_flagged=True)
+            return
+
+        def _decided(choice: AttachChoice | None) -> None:
+            if choice is None:
+                self.restore_draft(value)
+                return
+            self.run_prompt(value, parts, embed_flagged=choice == "embed")
+
+        self.bell()
+        can_embed = bool(self.session.prompt_capabilities.embedded_context)
+        await self.push_screen(
+            AttachmentScreen(parts.flagged, self.cwd, can_embed=can_embed), callback=_decided
+        )
+
+    def restore_draft(self, text: str) -> None:
+        """Put a cancelled prompt back in the input, unless the user started another."""
+        prompt = self.query_one(PromptInput)
+        if not prompt.text:
+            prompt.text = text
+            prompt.move_cursor(prompt.document.end)
+        prompt.focus()
+        self.notify("Not sent: the prompt is back in the input.", timeout=3)
 
     @work(group="command")
     async def run_command(self, line: str) -> None:
@@ -288,7 +342,7 @@ class HonkApp(App[None]):
             self._pending_commands -= 1
 
     @work(exclusive=True, group="prompt")
-    async def run_prompt(self, text: str) -> None:
+    async def run_prompt(self, text: str, parts: PromptParts, *, embed_flagged: bool) -> None:
         snapshot = self.snapshot if self.config.ide.mode != "off" else None
         blocks, parts = build_prompt(
             text,
@@ -296,11 +350,15 @@ class HonkApp(App[None]):
             self.session.prompt_capabilities,
             snapshot=snapshot,
             attach_active=self.config.ide.attach_active_editor,
+            parts=parts,
+            embed_flagged=embed_flagged,
         )
         await self.mount_entry(UserMessage(text))
-        if parts.mentions:
-            names = ", ".join(m.raw for m in parts.mentions)
-            await self.notice(f"📎 attached {names}")
+        if ok := [m.raw for m in parts.mentions if not m.flagged]:
+            await self.notice(f"📎 attached {', '.join(ok)}")
+        if flagged := [m.raw for m in parts.flagged]:
+            how = "⚠ embedded" if embed_flagged else "🔗 linked (not read)"
+            await self.notice(f"{how} {', '.join(flagged)}", "warning")
         await self._end_message()
         self._plan = None
         self.busy = True

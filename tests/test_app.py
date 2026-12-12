@@ -12,11 +12,12 @@ from rich.console import Console
 from textual import events
 from textual.widgets import Button, Static
 
+from honk.agent.prompt import parse_mentions
 from honk.config import Config, IdeConfig, PermissionsConfig, UiConfig
 from honk.environment import Host, TerminalEnv
 from honk.ide.base import EditorSnapshot, OpenEditor
 from honk.tui.app import HonkApp, fmt_tokens, short_path
-from honk.tui.screens import PermissionScreen
+from honk.tui.screens import AttachmentScreen, PermissionScreen, display_path
 from honk.tui.widgets import (
     AgentMessage,
     PlanWidget,
@@ -93,7 +94,7 @@ async def test_boot_and_echo(config: Config, workspace: Path) -> None:
         await wait_for(pilot, lambda: not app.busy and bool(app.query(AgentMessage)))
         msg = app.query_one(AgentMessage)
         assert msg.raw.strip().startswith("hi there")
-        assert "[1 attachments]" in msg.raw
+        assert "[1 attachments: resource]" in msg.raw
         assert app.query(UserMessage)
         assert app.query(ThoughtBlock)
         assert "attached main.py" in notices(app)
@@ -636,3 +637,157 @@ async def test_local_confirmation_for_direct_write(config: Config, workspace: Pa
         await pilot.press("3")
         await wait_for(pilot, lambda: "Prompt failed" in notices(app))
         assert target.read_text() == "print('hi')\n"
+
+
+# ------------------------------------------------ @mention confinement (#14)
+def context_bar(app: HonkApp) -> str:
+    return str(app.query_one("#context-bar", Static).render())
+
+
+async def test_context_bar_previews_mentions(config: Config, workspace: Path) -> None:
+    (workspace / ".env").write_text("TOKEN=1\n")
+    app = make_app(config, workspace)
+    async with app.run_test(size=(160, 40)) as pilot:
+        await wait_for(pilot, lambda: app.ready)
+        prompt = app.query_one(PromptInput)
+        prompt.insert("compare @main.py with @.env and @missing")
+        await wait_for(pilot, lambda: "@main.py" in context_bar(app))
+        bar = context_bar(app)
+        assert "📎 @main.py" in bar
+        assert "⚠ @.env (Sensitive Path)" in bar
+        assert "missing" not in bar
+        assert [m.raw for m in app.mention_preview] == ["main.py", ".env"]
+
+        # With editor context the mentions come first, then the editor summary.
+        app.snapshot = EditorSnapshot(
+            source="vscode", editors=[OpenEditor(workspace / "main.py", active=True)]
+        )
+        app._render_context_bar()  # pyright: ignore[reportPrivateUsage]
+        assert "│ 📎 main.py" in context_bar(app)
+
+        app.snapshot = None
+        prompt.clear()
+        await wait_for(pilot, lambda: "@file to attach" in context_bar(app))
+        assert app.mention_preview == []
+
+
+@pytest.fixture
+def outside(workspace: Path) -> Path:
+    path = workspace.parent / "outside.txt"
+    path.write_text("not for the agent\n")
+    return path
+
+
+async def confirm(pilot: Pilot[None], app: HonkApp, key: str) -> None:
+    await submit(pilot, "echo hi @../outside.txt @main.py")
+    await wait_for(pilot, lambda: isinstance(app.screen, AttachmentScreen))
+    screen = app.screen
+    assert isinstance(screen, AttachmentScreen)
+    detail = screen.detail_text
+    assert "@../outside.txt" in detail
+    assert "outside the workspace" in detail
+    assert "main.py" not in detail  # only flagged mentions are listed
+    assert not app.query(UserMessage)  # nothing sent while asking
+    await pilot.press(key)
+
+
+@pytest.mark.parametrize(
+    ("key", "sent", "notice"),
+    [
+        ("1", "resource, resource", "⚠ embedded ../outside.txt"),
+        ("e", "resource, resource", "⚠ embedded ../outside.txt"),
+        ("2", "resource_link, resource", "🔗 linked (not read) ../outside.txt"),
+        ("l", "resource_link, resource", "🔗 linked (not read) ../outside.txt"),
+    ],
+)
+async def test_flagged_mention_embed_or_link(
+    config: Config, workspace: Path, outside: Path, key: str, sent: str, notice: str
+) -> None:
+    app = make_app(config, workspace)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await wait_for(pilot, lambda: app.ready)
+        await confirm(pilot, app, key)
+        await wait_for(pilot, lambda: not app.busy and bool(app.query(AgentMessage)))
+        assert f"[2 attachments: {sent}]" in app.query_one(AgentMessage).raw
+        assert notice in notices(app)
+        assert "📎 attached main.py" in notices(app)
+
+
+@pytest.mark.parametrize("cancel", ["escape", "3", "c", "#attach-cancel"])
+async def test_flagged_mention_cancel_keeps_draft(
+    config: Config, workspace: Path, outside: Path, cancel: str
+) -> None:
+    app = make_app(config, workspace)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await wait_for(pilot, lambda: app.ready)
+        await submit(pilot, "echo hi @../outside.txt @main.py")
+        await wait_for(pilot, lambda: isinstance(app.screen, AttachmentScreen))
+        if cancel.startswith("#"):
+            await pilot.click(cancel)
+        else:
+            await pilot.press(cancel)
+        await wait_for(pilot, lambda: not isinstance(app.screen, AttachmentScreen))
+        await pilot.pause(0.2)
+        assert not app.query(UserMessage)
+        assert not app.busy
+        prompt = app.query_one(PromptInput)
+        assert prompt.text == "echo hi @../outside.txt @main.py"
+        assert prompt.has_focus
+
+
+async def test_flagged_mention_buttons(config: Config, workspace: Path, outside: Path) -> None:
+    app = make_app(config, workspace)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await wait_for(pilot, lambda: app.ready)
+        await submit(pilot, "echo hi @../outside.txt")
+        await wait_for(pilot, lambda: isinstance(app.screen, AttachmentScreen))
+        assert app.focused is not None
+        assert app.focused.id == "attach-cancel"  # a stray Enter never embeds
+        await pilot.click("#attach-link")
+        await wait_for(pilot, lambda: not app.busy and bool(app.query(AgentMessage)))
+        assert "[1 attachments: resource_link]" in app.query_one(AgentMessage).raw
+
+
+async def test_cancel_does_not_clobber_a_new_draft(
+    config: Config, workspace: Path, outside: Path
+) -> None:
+    app = make_app(config, workspace)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await wait_for(pilot, lambda: app.ready)
+        await submit(pilot, "echo hi @../outside.txt")
+        await wait_for(pilot, lambda: isinstance(app.screen, AttachmentScreen))
+        app.query_one(PromptInput).text = "something else"
+        await pilot.press("escape")
+        await pilot.pause(0.2)
+        assert app.query_one(PromptInput).text == "something else"
+
+
+async def test_flagged_mention_under_yolo_embeds_without_asking(
+    config: Config, workspace: Path, outside: Path
+) -> None:
+    cfg = config.model_copy(update={"permissions": PermissionsConfig(yolo=True)})
+    app = make_app(cfg, workspace)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await wait_for(pilot, lambda: app.ready)
+        await submit(pilot, "echo hi @../outside.txt")
+        await wait_for(pilot, lambda: not app.busy and bool(app.query(AgentMessage)))
+        assert not isinstance(app.screen, AttachmentScreen)
+        assert "[1 attachments: resource]" in app.query_one(AgentMessage).raw
+        assert "⚠ embedded ../outside.txt" in notices(app)
+
+
+def test_attachment_screen_detail(
+    workspace: Path, outside: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    flagged = parse_mentions(f"@../outside.txt @{outside}", workspace).flagged
+    screen = AttachmentScreen(flagged, workspace, can_embed=False)
+    detail = screen.detail_text
+    # The tmp dir may be under home (Windows runners), so expect whatever display_path shows.
+    assert f"@../outside.txt  → {display_path(outside, workspace)}" in detail
+    assert "Embed sends a link too" in detail
+    absolute = parse_mentions(f"@{outside}", workspace).flagged
+    assert "→" not in AttachmentScreen(absolute, workspace).detail_text  # no repeat
+
+    monkeypatch.setattr(Path, "home", lambda: outside.parent)
+    assert display_path(outside, workspace) == str(Path("~") / "outside.txt")
+    assert display_path(workspace / "a.py", workspace) == "a.py"

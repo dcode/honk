@@ -5,6 +5,13 @@
 
 ## Where I left off
 
+- _2026-12-12_ — #14 (VULN-06) on `feat/14-mention-confinement` (draft PR). `@mentions` embed
+  automatically only for non-sensitive files inside the workspace (symlinks resolved).
+  Anything else is a Flagged mention: `⚠` in the live context-bar preview and an
+  Embed / Link only / Cancel modal on submit (`--yolo` embeds). Credential patterns live in
+  `agent/paths.py` next to the Sensitive/Protected Path rules. The threat-model table on
+  dcode/honk#30 needs a VULN-06 row update once both land.
+
 - _2026-11-30_ — #24 rate-limit proxy implemented on `feat/24-rate-limit-proxy` (PR open).
   Usage:
   - `honk proxy serve` (or `install-launchd` on macOS) with `[proxy] upstream` set.
@@ -123,7 +130,7 @@ flowchart TD
 
 ### Tier 3: Sanitization & Robustness
 
-- [ ] **VULN-06**: Restrict `@mention` auto-embedding to workspace files; require confirmation
+- [x] **VULN-06** (#14): Restrict `@mention` auto-embedding to workspace files; require confirmation
       before attaching outside-workspace or deny-listed paths (`~/.ssh`, `~/.aws`, `.env*`); show
       attachments before sending
 - [ ] **VULN-07**: Check `is_file()`, stream file reads with size cap, and clamp

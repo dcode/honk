@@ -50,7 +50,16 @@ honk proxy serve         # local rate-limit proxy for your LLM gateway (see belo
 | `Ctrl+T` | show/hide thoughts |
 | `1`…`n`, `Esc` | answer a permission prompt |
 
-Type `@path` (or `@"path with spaces"`) to attach files or directories. Slash commands:
+Type `@path` (or `@"path with spaces"`) to attach files or directories. The context bar shows
+what will be attached as you type: `📎 @path` for an ordinary workspace file, which is embedded
+(up to 256 KB) when the agent supports it, and `⚠ @path (reason)` for anything outside the
+workspace or on a sensitive path (`.env*`, `.envrc`, `.vscode/`, `.git/config`, `~/.ssh`,
+`~/.aws`, `~/.gnupg`, `~/.kube`, `~/.config/gcloud`, `~/.docker/config.json`, `.netrc`,
+`.npmrc`, `.pypirc`, `.git-credentials`, `*.pem`, `*.key`, `*.p12`, `*.pfx`). Sending a `⚠`
+mention asks first: **Embed** the file, **Link only** (a `resource_link`, the file isn't
+read), or **Cancel** (the prompt goes back into the input). `--yolo` embeds without asking.
+
+Slash commands:
 `/help /new /clear /mode /model /config /context /open /load /yolo /permissions /app /proxy /log /quit`.
 Commands the agent advertises (e.g. Goose's own) show up in `/help` and are passed through.
 

@@ -4,8 +4,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, ClassVar, cast
+from typing import TYPE_CHECKING, ClassVar, Literal, cast
 
+from rich.text import Text
 from textual.binding import Binding, BindingType
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
@@ -18,6 +19,8 @@ if TYPE_CHECKING:
     from acp.schema import PermissionOption, ToolCallUpdate
     from textual import events
     from textual.app import ComposeResult
+
+    from honk.agent.prompt import Mention
 
 # Rows the dialog needs besides the detail pane: heading (+margin), the "more"
 # line, buttons (+margin), padding and border, plus a little screen margin.
@@ -295,3 +298,81 @@ class QuitScreen(ModalScreen[QuitDecision]):
 
     def action_stay(self) -> None:
         self.dismiss(QuitDecision(quit=False))
+
+
+type AttachChoice = Literal["embed", "link"]
+
+
+def display_path(path: Path, cwd: Path) -> str:
+    """Workspace-relative, else ``~``-relative, else absolute."""
+    for base, prefix in ((cwd, None), (Path.home(), Path("~"))):
+        try:
+            rel = path.relative_to(base)
+        except ValueError:
+            continue
+        return str(rel if prefix is None else prefix / rel)  # OS separators throughout
+    return str(path)
+
+
+class AttachmentScreen(ModalScreen[AttachChoice | None]):
+    """Confirm @mentions outside the workspace or on sensitive paths (#14).
+
+    Embed reads and sends the files; Link only sends a ``resource_link`` without
+    reading them; Cancel (Esc) aborts the submission and keeps the draft. Cancel has
+    focus so a stray Enter never embeds anything.
+    """
+
+    BINDINGS: ClassVar[list[BindingType]] = [
+        Binding("escape,c,3", "choose('cancel')", "Cancel"),
+        Binding("e,1", "choose('embed')", "Embed"),
+        Binding("l,2", "choose('link')", "Link only"),
+        Binding("left", "app.focus_previous", show=False),
+        Binding("right", "app.focus_next", show=False),
+    ]
+
+    def __init__(self, flagged: list[Mention], cwd: Path, *, can_embed: bool = True) -> None:
+        super().__init__(classes="attachment-screen")
+        self.flagged = flagged
+        self.cwd = cwd
+        self.can_embed = can_embed
+
+    @property
+    def detail_text(self) -> str:
+        return self._detail().plain
+
+    def _detail(self) -> Text:
+        text = Text()
+        for m in self.flagged:
+            text.append("⚠ ", style="bold yellow")
+            text.append(f"@{m.raw}", style="bold")
+            # Say where it really points unless the user typed exactly that path (a
+            # relative path, "~" or a symlink gets the arrow; a full real path doesn't).
+            if Path(m.raw).expanduser() != m.path:
+                text.append(f"  → {display_path(m.path, self.cwd)}")
+            text.append(f"\n    {m.reason}\n", style="yellow")
+        if not self.can_embed:
+            text.append("\nThe agent doesn't accept embedded files: Embed sends a link too.\n")
+        return text
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="attach-dialog"):
+            yield Static("Attach these files?", id="attach-heading")
+            with VerticalScroll(id="attach-detail"):
+                yield Static(self._detail(), id="attach-body")
+            with Horizontal(id="attach-buttons"):
+                yield Button("1. Embed", id="attach-embed", variant="warning")
+                yield Button("2. Link only", id="attach-link", variant="primary")
+                yield Button("3. Cancel", id="attach-cancel")
+
+    def on_mount(self) -> None:
+        self.query_one("#attach-cancel", Button).focus()
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        self.action_choose((event.button.id or "").removeprefix("attach-"))
+
+    def action_choose(self, choice: str) -> None:
+        match choice:
+            case "embed" | "link":
+                self.dismiss(choice)
+            case _:
+                self.dismiss(None)
