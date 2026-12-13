@@ -66,6 +66,12 @@ Terms used in honk's code, issues and docs. Use these words, not synonyms.
   once / Deny naming it; no `auto_approve`, Standing Grant or Prior Approval; `--yolo` skips
   it. The list is best-effort.
 
+**Provider**
+: The LLM service the Agent sends a session's model calls to (Goose's `google`, `openai`,
+  a custom OpenAI-compatible endpoint, ...). Chosen per session through the Agent's
+  `provider` config option when it advertises one, together with a model from that
+  provider's list (#32). *Avoid:* "backend", "vendor".
+
 **MCP App**
 : An interactive HTML UI an MCP server attaches to a tool result. Goose marks it with
   `_meta.goose.mcpApp` on the `tool_call_update` (#16).

@@ -5,11 +5,13 @@ from __future__ import annotations
 import asyncio
 from typing import TYPE_CHECKING
 
-from textual.widgets import Checkbox, Input, OptionList
+import pytest
+from textual.widgets import Checkbox, Input, OptionList, Static
 
 from honk import prefs
 from honk.config import Config, UiConfig
 from honk.tui.app import SKIP_QUIT_CONFIRM, HonkApp
+from honk.tui.commands import parse_model_args
 from honk.tui.screens import ModelPickerScreen, QuitScreen
 from honk.tui.widgets import PromptInput
 from tests.test_app import make_app, notices, wait_for
@@ -51,12 +53,16 @@ async def test_model_picker_keeps_the_prompt(config: Config, workspace: Path) ->
         await pilot.press("ctrl+o")
         await wait_for(pilot, lambda: isinstance(app.screen, ModelPickerScreen))
         options = app.screen.query_one("#model-list", OptionList)
-        assert options.option_count == 3
-        labels = [str(options.get_option_at_index(i).prompt) for i in range(2)]
-        assert labels == ["● Small  (small)", "  Large  (large)"]  # current model marked
+        assert options.option_count == 4  # the provider entry, then three models
+        labels = [str(options.get_option_at_index(i).prompt) for i in range(3)]
+        assert labels == [
+            "⇄ Provider: fake (change…)",
+            "● Small  (small)",  # current model marked
+            "  Large  (large)",
+        ]
         await pilot.press(*"lar")
         assert app.screen.query_one("#model-filter", Input).value == "lar"
-        assert options.option_count == 1
+        assert options.option_count == 1  # the provider entry hides while filtering
         await pilot.press("enter")
         await wait_for(pilot, lambda: model_of(app) == "large")
         assert prompt.text == "half-typed prompt"
@@ -178,3 +184,72 @@ def test_prefs_roundtrip_and_bad_file(tmp_path: Path) -> None:
     assert prefs.load() == {}
     assert prefs.set_value("n", 3)
     assert not prefs.get_bool("n")  # not a bool → default
+
+
+async def test_bare_model_opens_picker_and_switches_provider(
+    config: Config, workspace: Path
+) -> None:
+    """#32: bare /model opens the picker; its provider entry switches, then lists models."""
+    app = make_app(config, workspace)
+    async with app.run_test(size=(120, 40)) as pilot:
+        prompt = await ready(pilot, app)
+        app.run_command("/model")
+        await wait_for(pilot, lambda: isinstance(app.screen, ModelPickerScreen))
+        await pilot.press("escape")  # Esc cancels
+        await wait_for(pilot, lambda: not isinstance(app.screen, ModelPickerScreen))
+
+        await pilot.press(*"half-typed")
+        await pilot.press("ctrl+o")
+        await wait_for(pilot, lambda: isinstance(app.screen, ModelPickerScreen))
+        options = app.screen.query_one("#model-list", OptionList)
+        options.highlighted = 0  # "⇄ Provider: fake (change…)"
+        await pilot.press("enter")
+        await wait_for(
+            pilot,
+            lambda: (
+                isinstance(app.screen, ModelPickerScreen)
+                and str(app.screen.query_one("#model-heading", Static).render())
+                == "Switch provider"
+            ),
+        )
+        await pilot.press(*"other", "enter")
+        # Switched in place, then the new provider's models are offered.
+        await wait_for(
+            pilot,
+            lambda: (
+                isinstance(app.screen, ModelPickerScreen)
+                and app.screen.heading == "Switch model"
+                and app.session.option_value("provider") == "other"
+            ),
+        )
+        await pilot.press(*"max", "enter")
+        await wait_for(pilot, lambda: model_of(app) == "o-max")
+        assert prompt.text == "half-typed"
+
+
+@pytest.mark.parametrize(
+    ("args", "expected"),
+    [
+        (["large"], (None, False, ["large"])),
+        (["--provider", "other", "o-max"], ("other", False, ["o-max"])),
+        (["o-max", "--provider=other", "--custom"], ("other", True, ["o-max"])),
+        (["--custom", "my", "model"], (None, True, ["my", "model"])),
+    ],
+)
+def test_parse_model_args(args: list[str], expected: tuple[object, ...]) -> None:
+    assert parse_model_args(args) == expected
+
+
+@pytest.mark.parametrize(
+    ("args", "error"),
+    [
+        (["--provider"], "--provider needs a provider name"),
+        (["--provider", "--custom"], "--provider needs a provider name"),
+        (["--provider="], "--provider needs a provider name"),
+        (["large", "-x"], "/model doesn't take -x"),
+        (["--fast=1"], "/model doesn't take --fast"),
+    ],
+)
+def test_parse_model_args_rejects_flags(args: list[str], error: str) -> None:
+    with pytest.raises(ValueError, match=error):
+        parse_model_args(args)

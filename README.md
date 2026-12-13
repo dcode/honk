@@ -60,13 +60,21 @@ mention asks first: **Embed** the file, **Link only** (a `resource_link`, the fi
 read), or **Cancel** (the prompt goes back into the input). `--yolo` embeds without asking.
 
 Slash commands:
-`/help /new /clear /mode /model /config /context /open /load /yolo /permissions /app /proxy /log /quit`.
+`/help /new /clear /mode /model /provider /config /context /open /load /yolo /permissions /app /proxy`
+`/log /quit`.
 Commands the agent advertises (e.g. Goose's own) show up in `/help` and are passed through.
 
-`/model <model>` and `/config <id> <value>` check the value against the choices the agent
-advertises before sending it (case-insensitive, by value or display name), and suggest near
-matches for a typo. A flag such as `/model --provider …` is refused, not sent: with Goose, switch
-provider with `/config provider <provider>`. `--custom` sends a model the agent doesn't list.
+Switching model and provider: a bare `/model` (or `Ctrl+O`) opens a filterable picker showing
+the current provider and model; its first entry changes provider, then lists that provider's
+models. `/model <model>`, `/model --provider <provider> [model]` and `/provider <provider>` do
+the same from the prompt. The switch is in place: the conversation carries on in the same
+session (Goose 1.61.1 switches through its `provider` config option and doesn't change its own
+default). A provider without credentials reports Goose's reason, e.g. a missing API key.
+
+Values are checked against the choices the agent advertises before they're sent
+(case-insensitive, by value or display name), with near matches suggested for a typo; any other
+flag is refused, never sent. `--custom` sends a model the agent doesn't list. `/config <id>
+<value>` works the same way for any config option.
 
 ## Rate-limit proxy
 

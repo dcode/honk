@@ -70,10 +70,20 @@ def text(t: str) -> TextContentBlock:
     return TextContentBlock(type="text", text=t)
 
 
+MODELS = {
+    "fake": [("small", "Small"), ("large", "Large"), ("slow", "Slow to switch to")],
+    "other": [("o-mini", "O Mini"), ("o-max", "O Max")],
+    "broken": [],
+}
+"""Each provider's models, its default first. Switching to "slow" takes a second, like goose
+reconfiguring a provider."""
+
+
 class FakeAgent:
     def __init__(self) -> None:
         self.client: Client | None = None
         self.cancelled: dict[str, asyncio.Event] = {}
+        self.provider = "fake"
         self.model = "small"
         self.client_caps: Any = None
 
@@ -93,7 +103,18 @@ class FakeAgent:
         )
 
     def _options(self) -> list[SessionConfigOptionSelect | SessionConfigOptionBoolean]:
+        # Like goose 1.61.1: a provider option (no category) whose choice decides the models.
         return [
+            SessionConfigOptionSelect(
+                id="provider",
+                name="Provider",
+                type="select",
+                current_value=self.provider,
+                options=[
+                    SessionConfigSelectOption(value=p, name=name)
+                    for p, name in (("fake", "Fake"), ("other", "Other"), ("broken", "Broken"))
+                ],
+            ),
             SessionConfigOptionSelect(
                 id="model",
                 name="Model",
@@ -101,12 +122,9 @@ class FakeAgent:
                 type="select",
                 current_value=self.model,
                 options=[
-                    SessionConfigSelectOption(value="small", name="Small"),
-                    SessionConfigSelectOption(value="large", name="Large"),
-                    # Switching to it takes a second, like goose reconfiguring a provider.
-                    SessionConfigSelectOption(value="slow", name="Slow to switch to"),
+                    SessionConfigSelectOption(value=v, name=n) for v, n in MODELS[self.provider]
                 ],
-            )
+            ),
         ]
 
     def _modes(self) -> SessionModeState:
@@ -150,7 +168,8 @@ class FakeAgent:
         )
         # Goose replays tool results, including their MCP App metadata.
         await self.emit_app_call(session_id, "old-app", "ui://weather/forecast")
-        return LoadSessionResponse(modes=self._modes())
+        # Like goose: the loaded session's modes and config options (its saved provider).
+        return LoadSessionResponse(modes=self._modes(), config_options=self._options())
 
     async def emit_app_call(
         self, sid: str, call_id: str, uri: str, *, meta_override: Any = None
@@ -201,6 +220,16 @@ class FakeAgent:
     async def set_config_option(
         self, config_id: str, session_id: str, value: str | bool, **_: Any
     ) -> SetSessionConfigOptionResponse:
+        if config_id == "provider":
+            if value == "broken":  # what goose says when the provider's key isn't configured
+                raise RequestError(  # goose sends a string as data
+                    -32603,
+                    "Internal error",
+                    "Failed to get provider: Configuration value not found: BROKEN_API_KEY",
+                )
+            self.provider = str(value)
+            self.model = MODELS[self.provider][0][0]  # the provider's default model
+            return SetSessionConfigOptionResponse(config_options=self._options())
         if config_id != "model":
             raise RequestError.invalid_params({"configId": config_id})
         if value == "slow":  # like goose reconfiguring a provider: takes a while

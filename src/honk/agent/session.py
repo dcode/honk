@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import shutil
 from contextlib import AsyncExitStack
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
@@ -25,6 +27,7 @@ from acp.schema import (
 
 from honk import __version__
 from honk.agent.client import HonkClient
+from honk.agent.options import find_option, resolve_value
 from honk.config import log_dir
 
 if TYPE_CHECKING:
@@ -40,6 +43,36 @@ type ConfigOption = SessionConfigOptionSelect | SessionConfigOptionBoolean
 
 class AgentStartError(RuntimeError):
     """The agent process could not be started or did not complete the handshake."""
+
+
+class OptionUnavailableError(RuntimeError):
+    """The agent doesn't advertise the config option asked for (e.g. no ``provider``)."""
+
+    def __init__(self, key: str) -> None:
+        super().__init__(f"this agent doesn't offer a {key} choice over ACP")
+        self.key = key
+
+
+@dataclass(frozen=True, slots=True)
+class ProviderSwitch:
+    """What :meth:`AgentSession.switch_provider` changed; ``None`` where unknown."""
+
+    provider_before: str | None
+    provider: str | None
+    model_before: str | None
+    model: str | None
+
+
+def agent_error_text(exc: BaseException) -> str:
+    """An agent's JSON-RPC error with its ``data``, which is where Goose puts the reason.
+
+    ``RequestError`` alone prints as "Internal error"; the data says e.g. "Failed to get
+    provider: Configuration value not found: GOOGLE_API_KEY".
+    """
+    if not isinstance(exc, RequestError) or exc.data in (None, "", {}):
+        return str(exc)
+    data = exc.data if isinstance(exc.data, str) else json.dumps(exc.data)
+    return data if str(exc) in ("Internal error", "") else f"{exc}: {data}"
 
 
 def client_capabilities(cfg: ClientConfig) -> ClientCapabilities:
@@ -199,6 +232,51 @@ class AgentSession:
         )
         if resp is not None:  # pyright: ignore[reportUnnecessaryComparison]
             self.config_options = list(resp.config_options)
+
+    def option(self, key: str) -> ConfigOption | None:
+        """The config option with id *key*, else the first with category *key*."""
+        return find_option(self.config_options, key)
+
+    def option_value(self, key: str) -> str | None:
+        opt = self.option(key)
+        return str(opt.current_value) if opt is not None else None
+
+    async def choose(self, key: str, raw: str, *, custom: bool = False) -> str | bool:
+        """Check *raw* against option *key*'s choices (#31), set it, and return the value sent.
+
+        Raises :class:`OptionUnavailableError`, :class:`~honk.agent.options.InvalidValueError`
+        (nothing is sent), or the agent's ``RequestError`` (see :func:`agent_error_text`).
+        """
+        opt = self.option(key)
+        if opt is None:
+            raise OptionUnavailableError(key)
+        value = resolve_value(opt, raw, custom=custom)
+        await self.set_config_option(opt.id, value)
+        return value
+
+    async def switch_provider(
+        self, provider: str, model: str | None = None, *, custom_model: bool = False
+    ) -> ProviderSwitch:
+        """Move this session to another provider, and optionally model, in place (#32).
+
+        Goes through the agent's ``provider`` config option: Goose 1.61.1 switches the
+        session's provider in-process and keeps the conversation, without touching its
+        global default. The new provider's models are known only after the switch, so
+        *model* is checked against them then; if that fails the provider has already
+        changed (the error says so). Session resume (#33) calls this after ``session/load``.
+        Agents without a ``provider`` option raise :class:`OptionUnavailableError`; a
+        restart-and-``session/load`` fallback for them is future work.
+        """
+        before = (self.option_value("provider"), self.option_value("model"))
+        if self.option("provider") is None:
+            raise OptionUnavailableError("provider")
+        if provider.strip() != before[0]:
+            await self.choose("provider", provider)
+        if model is not None:
+            await self.choose("model", model, custom=custom_model)
+        return ProviderSwitch(
+            before[0], self.option_value("provider"), before[1], self.option_value("model")
+        )
 
     def apply_config_options(self, options: list[Any]) -> None:
         self.config_options = list(options)

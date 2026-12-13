@@ -16,7 +16,8 @@ from typing import TYPE_CHECKING
 from rich.table import Table
 from rich.text import Text
 
-from honk.agent.options import InvalidValueError, choices, find_option, resolve_value
+from honk.agent.options import InvalidValueError, choices
+from honk.agent.session import OptionUnavailableError, agent_error_text
 from honk.ide import collect_context, open_in_editor
 from honk.proxy.client import fetch_usage, fmt_count
 from honk.proxy.client import rows as usage_rows
@@ -27,6 +28,37 @@ if TYPE_CHECKING:
     from honk.tui.app import HonkApp
 
 type Handler = Callable[[list[str]], Awaitable[None]]
+
+MODEL_USAGE = "/model [--provider <provider>] [--custom] [model]"
+NO_PROVIDER = (
+    "This agent doesn't offer a provider choice over ACP: set its provider in [agent] env "
+    "(e.g. GOOSE_PROVIDER) and restart honk."
+)
+
+
+def parse_model_args(args: list[str]) -> tuple[str | None, bool, list[str]]:
+    """``/model`` arguments as ``(provider, custom, model words)``; ValueError on a bad flag.
+
+    Accepts ``--provider p`` or ``--provider=p`` and ``--custom``, anywhere. Any other
+    argument starting with ``-`` is an error, so a flag is never sent as a model (#31).
+    """
+    provider: str | None = None
+    custom = False
+    words: list[str] = []
+    rest = iter(args)
+    for arg in rest:
+        if arg == "--custom":
+            custom = True
+        elif arg == "--provider" or arg.startswith("--provider="):
+            value = arg.partition("=")[2] if "=" in arg else next(rest, "")
+            if not value or value.startswith("-"):
+                raise ValueError("--provider needs a provider name")
+            provider = value
+        elif arg.startswith("-"):
+            raise ValueError(f"/model doesn't take {arg.split('=', maxsplit=1)[0]}")
+        else:
+            words.append(arg)
+    return provider, custom, words
 
 
 @dataclass(frozen=True, slots=True)
@@ -56,9 +88,15 @@ class CommandRouter:
             ),
             (
                 "model",
-                "/model [--custom] [model]",
-                "Show or set the model; --custom sends a name the agent doesn't list",
+                "/model [--provider p] [--custom] [model]",
+                "Pick, or set, the model (and provider); --custom sends an unlisted model",
                 self.cmd_model,
+            ),
+            (
+                "provider",
+                "/provider [name]",
+                "Pick or switch the agent's provider",
+                self.cmd_provider,
             ),
             ("context", "/context", "Show detected editor/git context", self.cmd_context),
             ("open", "/open path[:line]", "Open a file in the hosting editor", self.cmd_open),
@@ -127,7 +165,7 @@ class CommandRouter:
         table.add_row("@path", "Attach a file or directory to the prompt")
         table.add_row("Esc", "Cancel the running turn")
         table.add_row("Shift+Enter", "Insert a newline (also Alt+Enter, Ctrl+J)")
-        table.add_row("Ctrl+O", "Switch model (also in the Ctrl+P palette)")
+        table.add_row("Ctrl+O", "Switch model or provider (also /model, and the Ctrl+P palette)")
         table.add_row("Ctrl+D", "Quit, on an empty prompt")
         await self.show(table)
 
@@ -195,55 +233,86 @@ class CommandRouter:
     async def _set_option(self, opt: ConfigOption, raw: str, *, custom: bool = False) -> None:
         """Check *raw* against *opt*'s choices (#31), then send it to the agent."""
         try:
-            value = resolve_value(opt, raw, custom=custom)
+            value = await self.app.session.choose(opt.id, raw, custom=custom)
         except InvalidValueError as exc:
-            hint = "" if custom or exc.suggestions else f" (/config lists the {opt.id} choices)"
-            await self.say(f"{exc}{hint}", "error")
+            await self.say(self._invalid(exc, custom=custom), "error")
             return
-        try:
-            await self.app.session.set_config_option(opt.id, value)
         except Exception as exc:
-            await self.say(f"Failed: {exc}", "error")
+            await self.say(f"Failed: {agent_error_text(exc)}", "error")
             return
         self.app.refresh_status()
         await self.say(f"{opt.id} → {value}")
 
+    @staticmethod
+    def _invalid(exc: InvalidValueError, *, custom: bool = False) -> str:
+        hint = "" if custom or exc.suggestions else f" (/config lists the {exc.option_id} choices)"
+        return f"{exc}{hint}"
+
     async def cmd_model(self, args: list[str]) -> None:
-        opts = self.app.session.config_options
-        opt = find_option(opts, "model")
-        if opt is None:
+        session = self.app.session
+        if session.option("model") is None and session.option("provider") is None:
             await self.say("This agent does not expose a model option over ACP.", "warning")
             return
-        custom = bool(args) and args[0] == "--custom"
-        if custom:
-            args = args[1:]
         if not args:
-            if custom:
-                await self.say("Usage: /model --custom <model>", "warning")
-            else:
-                await self.cmd_config([])
+            self.app.action_pick_model()  # the same picker as Ctrl+O (#32)
             return
-        if flag := next((a for a in args if a.startswith("-")), None):
-            await self.say(self._model_flag_help(flag), "warning")
+        try:
+            provider, custom, words = parse_model_args(args)
+        except ValueError as exc:
+            await self.say(f"{exc}. Usage: {MODEL_USAGE}", "warning")
             return
-        await self._set_option(opt, " ".join(args), custom=custom)
+        if provider is not None:
+            await self.switch_provider(provider, " ".join(words) or None, custom=custom)
+        elif not words:
+            await self.say(f"Usage: {MODEL_USAGE}", "warning")
+        elif (opt := session.option("model")) is None:
+            await self.say("This agent does not expose a model option over ACP.", "warning")
+        else:
+            await self._set_option(opt, " ".join(words), custom=custom)
 
-    def _model_flag_help(self, flag: str) -> str:
-        """Usage for ``/model`` given a flag it doesn't take; never sent to the agent (#31)."""
-        name = flag.split("=", maxsplit=1)[0]
-        msg = f"/model doesn't take {name}. Usage: /model [--custom] <model>."
-        if not flag.startswith("--provider"):
-            return msg
-        provider = find_option(self.app.session.config_options, "provider")
-        if provider is None:
-            return (
-                f"{msg} This agent doesn't offer a provider choice over ACP: set its provider "
-                "in [agent] env (e.g. GOOSE_PROVIDER) and restart honk."
+    async def cmd_provider(self, args: list[str]) -> None:
+        if not args:
+            if self.app.session.option("provider") is None:
+                await self.say(NO_PROVIDER, "warning")
+            else:
+                self.app.action_pick_provider()
+            return
+        await self.switch_provider(" ".join(args))
+
+    async def switch_provider(
+        self, provider: str, model: str | None = None, *, custom: bool = False
+    ) -> bool:
+        """Switch provider (and model) in place, reporting the outcome (#32). True if done."""
+        session = self.app.session
+        before = session.option_value("provider")
+        try:
+            done = await session.switch_provider(provider, model, custom_model=custom)
+        except OptionUnavailableError:
+            await self.say(NO_PROVIDER, "warning")
+            return False
+        except Exception as exc:
+            text = (
+                self._invalid(exc, custom=custom)
+                if isinstance(exc, InvalidValueError)
+                else (agent_error_text(exc))
             )
-        return (
-            f"{msg} To switch provider, use /config {provider.id} <provider> "
-            f"(now {provider.current_value}), then /model <model>."
-        )
+            now = session.option_value("provider")
+            if now != before:  # the provider changed; only the model failed
+                self.app.refresh_status()
+                await self.say(
+                    f"provider → {now}, model {session.option_value('model')}. "
+                    f"Model not changed: {text}",
+                    "warning",
+                )
+            else:
+                await self.say(f"Provider not changed: {text}", "error")
+            return False
+        self.app.refresh_status()
+        if done.provider == done.provider_before:
+            await self.say(f"provider {done.provider} · model → {done.model}")
+        else:
+            await self.say(f"provider → {done.provider} · model {done.model}")
+        return True
 
     async def cmd_context(self, _: list[str]) -> None:
         app = self.app

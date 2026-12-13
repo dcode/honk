@@ -168,10 +168,16 @@ class PermissionScreen(ModalScreen[str | None]):
         self.dismiss(None)
 
 
-class ModelPickerScreen(ModalScreen[str | None]):
-    """Pick the agent's model without touching the prompt being typed (#25).
+PICK_PROVIDER = "honk:pick-provider"
+"""What :class:`ModelPickerScreen` returns for its "Change provider" entry (#32)."""
 
-    Type to filter, Enter or click to choose, Esc to cancel.
+
+class ModelPickerScreen(ModalScreen[str | None]):
+    """Pick the agent's model, or its provider, without touching the prompt being typed.
+
+    Type to filter, Enter or click to choose, Esc to cancel (#25). With *provider* set, a
+    first entry shows the current provider and returns :data:`PICK_PROVIDER` (#32); the
+    same screen, with *heading* "Switch provider", lists the providers.
     """
 
     BINDINGS: ClassVar[list[BindingType]] = [Binding("escape", "dismiss_none", "Cancel")]
@@ -181,16 +187,21 @@ class ModelPickerScreen(ModalScreen[str | None]):
         choices: list[Choice],
         current: str | None,
         notes: dict[str, str] | None = None,
+        *,
+        heading: str = "Switch model",
+        provider: str | None = None,
     ) -> None:
         super().__init__(classes="model-picker-screen")
         self.choices = choices
         self.current = current
+        self.heading = heading
+        self.provider = provider
         self.notes = notes or {}
         """Extra per-model detail, e.g. credit weights from the proxy (#24)."""
 
     def compose(self) -> ComposeResult:
         with Vertical(id="model-dialog"):
-            yield Static("Switch model", id="model-heading")
+            yield Static(self.heading, id="model-heading")
             yield Input(placeholder="type to filter…", id="model-filter")
             yield OptionList(id="model-list")
 
@@ -203,6 +214,9 @@ class ModelPickerScreen(ModalScreen[str | None]):
         options.clear_options()
         q = query.casefold()
         highlight = 0
+        if self.provider is not None and (not q or q in f"provider {self.provider}".casefold()):
+            options.add_option(Option(f"⇄ Provider: {self.provider} (change…)", id=PICK_PROVIDER))
+            highlight = 1  # a model, not the provider entry, unless only it is listed
         for choice in self.choices:
             haystack = f"{choice.value} {choice.name} {choice.description or ''}".casefold()
             if q and q not in haystack:
@@ -219,7 +233,7 @@ class ModelPickerScreen(ModalScreen[str | None]):
                 highlight = options.option_count
             options.add_option(Option(label, id=choice.value))
         if options.option_count:
-            options.highlighted = highlight
+            options.highlighted = min(highlight, options.option_count - 1)
 
     def on_input_changed(self, event: Input.Changed) -> None:
         self._populate(event.value)
