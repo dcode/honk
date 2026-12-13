@@ -230,6 +230,41 @@ async def test_slash_commands(config: Config, workspace: Path) -> None:
         await pilot.pause(0.2)
 
 
+async def test_model_values_are_checked(config: Config, workspace: Path) -> None:
+    """#31: flags and unknown models never reach session/set_config_option."""
+    app = make_app(config, workspace)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await wait_for(pilot, lambda: app.ready)
+
+        def model() -> object:
+            option = app.model_option()
+            return option.current_value if option else None
+
+        # The reported line: the flag and all used to go to the agent as the model name.
+        await submit(pilot, "/model --provider openai gemini-4-neon-with-tools")
+        await wait_for(pilot, lambda: "/model doesn't take --provider" in notices(app))
+        assert "doesn't offer a provider choice over ACP" in notices(app)
+        await submit(pilot, "/model large -x")
+        await wait_for(pilot, lambda: "/model doesn't take -x" in notices(app))
+        await submit(pilot, "/model larg")
+        await wait_for(pilot, lambda: "unknown model 'larg'; did you mean `large`?" in notices(app))
+        await submit(pilot, "/model gpt-5")
+        await wait_for(pilot, lambda: "/config lists the model choices" in notices(app))
+        await submit(pilot, "/config model --flag")
+        await wait_for(pilot, lambda: "'--flag' is a flag, not a model value" in notices(app))
+        await submit(pilot, "/model --custom")
+        await wait_for(pilot, lambda: "Usage: /model --custom <model>" in notices(app))
+        assert model() == "small"  # none of the above was sent
+
+        await submit(pilot, "/model LARGE")  # matched case-insensitively
+        await wait_for(pilot, lambda: model() == "large")
+        assert "model → large" in notices(app)
+        await submit(pilot, "/config model Small")  # by display name
+        await wait_for(pilot, lambda: model() == "small")
+        await submit(pilot, "/model --custom unlisted-1")  # the agent's list isn't exhaustive
+        await wait_for(pilot, lambda: model() == "unlisted-1")
+
+
 async def test_keyboard_actions(config: Config, workspace: Path) -> None:
     app = make_app(config, workspace)
     async with app.run_test(size=(120, 40)) as pilot:

@@ -5,6 +5,12 @@
 
 ## Where I left off
 
+- _2026-12-12_ — #31 on `fix/31-model-args` (draft PR). `/model` and `/config` check values
+  against the advertised choices (`agent/options.py`, shared with the picker and #33's
+  `--resume --model`); flags are refused with usage, never sent. Goose 1.61.1 (read from source)
+  advertises a `provider` config option and switches provider in-process per session, keeping
+  the conversation and not touching `active_provider`; #32's picker should use it, keeping
+  restart-and-`session/load` for agents without one.
 - _2026-12-12_ — #9 (VULN-07, VULN-09) on `feat/9-caps-escaping` (draft PR).
   `fs/read_text_file` reads regular files only (a directory, FIFO, socket or device is
   `invalid_params`, checked with `stat` before any open) and streams the `line`/`limit` range
@@ -170,7 +176,8 @@ flowchart TD
 - [ ] Basic chat streams correctly; markdown renders
 - [ ] Tool calls: titles/kinds/diffs look sensible for goose's developer extension
 - [ ] Permission prompts appear (try `GOOSE_MODE=approve`) and Allow/Deny/Always work
-- [ ] Does goose expose modes (`/mode`) and/or a model config option (`/model`)?
+- [x] Does goose expose modes (`/mode`) and/or a model config option (`/model`)? Yes: `mode`,
+      `model`, `provider` and `thinking_effort` config options (1.61.1)
 - [ ] Does goose use client `fs/*` / `terminal/*`, or only its own tools?
 - [ ] Esc cancels a long turn cleanly
 - [ ] `/load <id>` with a real goose session id (does goose advertise `loadSession`?)

@@ -16,12 +16,14 @@ from typing import TYPE_CHECKING
 from rich.table import Table
 from rich.text import Text
 
+from honk.agent.options import InvalidValueError, choices, find_option, resolve_value
 from honk.ide import collect_context, open_in_editor
 from honk.proxy.client import fetch_usage, fmt_count
 from honk.proxy.client import rows as usage_rows
 from honk.tui.widgets import SystemNotice
 
 if TYPE_CHECKING:
+    from honk.agent.session import ConfigOption
     from honk.tui.app import HonkApp
 
 type Handler = Callable[[list[str]], Awaitable[None]]
@@ -46,8 +48,18 @@ class CommandRouter:
             ("new", "/new", "Start a fresh agent session", self.cmd_new),
             ("clear", "/clear", "Clear the transcript (session continues)", self.cmd_clear),
             ("mode", "/mode [id]", "List or switch agent session modes", self.cmd_mode),
-            ("config", "/config [id value]", "List or set agent config options", self.cmd_config),
-            ("model", "/model [value]", "Show or set the model (if exposed)", self.cmd_model),
+            (
+                "config",
+                "/config [id [--custom] value]",
+                "List or set agent config options (values are checked against the choices)",
+                self.cmd_config,
+            ),
+            (
+                "model",
+                "/model [--custom] [model]",
+                "Show or set the model; --custom sends a name the agent doesn't list",
+                self.cmd_model,
+            ),
             ("context", "/context", "Show detected editor/git context", self.cmd_context),
             ("open", "/open path[:line]", "Open a file in the hosting editor", self.cmd_open),
             ("load", "/load session-id", "Resume a previous agent session", self.cmd_load),
@@ -168,38 +180,70 @@ class CommandRouter:
             table.add_column("value")
             table.add_column("choices", style="dim")
             for o in opts:
-                choices = ""
-                if o.type == "select":
-                    values = [getattr(c, "value", None) for c in o.options]
-                    choices = ", ".join(v for v in values if v)[:200]
-                table.add_row(o.id, str(o.current_value), choices)
+                values = ", ".join(c.value for c in choices(o))
+                table.add_row(o.id, str(o.current_value), values[:200])
             await self.show(table)
             return
-        cid, raw = args[0], " ".join(args[1:])
+        cid, rest = args[0], args[1:]
         opt = next((o for o in opts if o.id == cid), None)
         if opt is None:
             await self.say(f"Unknown config option {cid!r}", "error")
             return
-        value: str | bool = (
-            raw.lower() in ("1", "true", "on", "yes") if opt.type == "boolean" else raw
-        )
+        custom = rest[0] == "--custom"
+        await self._set_option(opt, " ".join(rest[1:] if custom else rest), custom=custom)
+
+    async def _set_option(self, opt: ConfigOption, raw: str, *, custom: bool = False) -> None:
+        """Check *raw* against *opt*'s choices (#31), then send it to the agent."""
         try:
-            await self.app.session.set_config_option(cid, value)
+            value = resolve_value(opt, raw, custom=custom)
+        except InvalidValueError as exc:
+            hint = "" if custom or exc.suggestions else f" (/config lists the {opt.id} choices)"
+            await self.say(f"{exc}{hint}", "error")
+            return
+        try:
+            await self.app.session.set_config_option(opt.id, value)
         except Exception as exc:
             await self.say(f"Failed: {exc}", "error")
             return
         self.app.refresh_status()
-        await self.say(f"{cid} → {value}")
+        await self.say(f"{opt.id} → {value}")
 
     async def cmd_model(self, args: list[str]) -> None:
-        opt = next(
-            (o for o in self.app.session.config_options if getattr(o, "category", None) == "model"),
-            None,
-        )
+        opts = self.app.session.config_options
+        opt = find_option(opts, "model")
         if opt is None:
             await self.say("This agent does not expose a model option over ACP.", "warning")
             return
-        await self.cmd_config([opt.id, *args] if args else [])
+        custom = bool(args) and args[0] == "--custom"
+        if custom:
+            args = args[1:]
+        if not args:
+            if custom:
+                await self.say("Usage: /model --custom <model>", "warning")
+            else:
+                await self.cmd_config([])
+            return
+        if flag := next((a for a in args if a.startswith("-")), None):
+            await self.say(self._model_flag_help(flag), "warning")
+            return
+        await self._set_option(opt, " ".join(args), custom=custom)
+
+    def _model_flag_help(self, flag: str) -> str:
+        """Usage for ``/model`` given a flag it doesn't take; never sent to the agent (#31)."""
+        name = flag.split("=", maxsplit=1)[0]
+        msg = f"/model doesn't take {name}. Usage: /model [--custom] <model>."
+        if not flag.startswith("--provider"):
+            return msg
+        provider = find_option(self.app.session.config_options, "provider")
+        if provider is None:
+            return (
+                f"{msg} This agent doesn't offer a provider choice over ACP: set its provider "
+                "in [agent] env (e.g. GOOSE_PROVIDER) and restart honk."
+            )
+        return (
+            f"{msg} To switch provider, use /config {provider.id} <provider> "
+            f"(now {provider.current_value}), then /model <model>."
+        )
 
     async def cmd_context(self, _: list[str]) -> None:
         app = self.app

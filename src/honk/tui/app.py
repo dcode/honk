@@ -19,6 +19,8 @@ from textual.widgets import Footer, Static, TextArea
 from honk import prefs
 from honk.agent.apps import parse_mcp_app
 from honk.agent.client import PermissionDecision
+from honk.agent.options import choices as option_choices
+from honk.agent.options import find_option
 from honk.agent.prompt import Mention, PromptParts, build_prompt, parse_mentions
 from honk.agent.session import AgentSession, AgentStartError
 from honk.ide import EditorSnapshot, collect_context, open_in_editor
@@ -31,7 +33,6 @@ from honk.tui.screens import (
     PermissionScreen,
     QuitDecision,
     QuitScreen,
-    model_choices,
 )
 from honk.tui.widgets import (
     AgentMessage,
@@ -52,6 +53,7 @@ if TYPE_CHECKING:
 
     from honk.agent.apps import McpApp
     from honk.agent.client import ClientEvents, SessionUpdate
+    from honk.agent.session import ConfigOption
     from honk.config import Config
     from honk.environment import TerminalEnv
 
@@ -165,11 +167,8 @@ class HonkApp(App[None]):
         parts: list[str] = ["🪿 " + (self.session.agent_name if self.ready else "starting…")]
         if self.session.modes is not None:
             parts.append(f"mode: {self.session.modes.current_mode_id}")
-        parts.extend(
-            f"model: {opt.current_value}"
-            for opt in self.session.config_options
-            if getattr(opt, "category", None) == "model"
-        )
+        if (model := self.model_option()) is not None:
+            parts.append(f"model: {model.current_value}")
         parts.append(short_path(self.cwd))
         if badges := self.term.badges():
             parts.append("[" + ", ".join(badges) + "]")
@@ -529,16 +528,13 @@ class HonkApp(App[None]):
         self._plan = None
 
     # ------------------------------------------------------------- model picker
-    def model_option(self) -> object | None:
-        return next(
-            (o for o in self.session.config_options if getattr(o, "category", None) == "model"),
-            None,
-        )
+    def model_option(self) -> ConfigOption | None:
+        return find_option(self.session.config_options, "model")
 
     def action_pick_model(self) -> None:
         """Switch model without touching the prompt being typed (#25)."""
         option = self.model_option()
-        choices = model_choices(option) if option is not None else []
+        choices = option_choices(option) if option is not None else []
         if not choices:
             self.notify("This agent doesn't offer a model choice over ACP.", severity="warning")
             return

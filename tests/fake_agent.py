@@ -103,6 +103,8 @@ class FakeAgent:
                 options=[
                     SessionConfigSelectOption(value="small", name="Small"),
                     SessionConfigSelectOption(value="large", name="Large"),
+                    # Switching to it takes a second, like goose reconfiguring a provider.
+                    SessionConfigSelectOption(value="slow", name="Slow to switch to"),
                 ],
             )
         ]
