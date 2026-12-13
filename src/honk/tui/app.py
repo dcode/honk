@@ -26,6 +26,7 @@ from honk.agent.session import AgentSession, AgentStartError
 from honk.ide import EditorSnapshot, collect_context, open_in_editor
 from honk.proxy.client import fetch_usage, model_notes, status_line
 from honk.tui.commands import CommandRouter
+from honk.tui.resume import Startup
 from honk.tui.screens import (
     PICK_PROVIDER,
     AttachChoice,
@@ -54,6 +55,7 @@ if TYPE_CHECKING:
 
     from honk.agent.apps import McpApp
     from honk.agent.client import ClientEvents, SessionUpdate
+    from honk.agent.options import Choice
     from honk.agent.session import ConfigOption
     from honk.config import Config
     from honk.environment import TerminalEnv
@@ -95,9 +97,12 @@ class HonkApp(App[None]):
         term: TerminalEnv,
         *,
         session_factory: SessionFactory | None = None,
+        startup: Startup | None = None,
     ) -> None:
         super().__init__()
         self.config = config
+        self.startup = startup or Startup()
+        """New session, or which one to resume, plus model/provider (#33)."""
         self.cwd = cwd.resolve()
         self.term = term
         factory = session_factory or AgentSession
@@ -249,7 +254,6 @@ class HonkApp(App[None]):
     async def boot(self) -> None:
         try:
             await self.session.start()
-            await self.session.new_session()
         except (AgentStartError, OSError) as exc:
             await self.notice(f"Could not start agent: {exc}", "error")
             await self.notice(f"agent stderr log: {self.session.stderr_log}", "info")
@@ -270,6 +274,12 @@ class HonkApp(App[None]):
         )
         for note in self.term.notes:
             await self.notice(note, "info")
+        try:
+            async with self._command_lock:  # before any command typed meanwhile
+                await self.commands.start(self.startup)
+        except Exception as exc:
+            await self.notice(f"Starting the session failed: {exc!r}", "error")
+            return
         self.ready = True
         self.refresh_status()
 
@@ -586,11 +596,35 @@ class HonkApp(App[None]):
             callback=_chosen,
         )
 
+    def pick_session(
+        self, choices: list[Choice], *, model: str | None = None, provider: str | None = None
+    ) -> None:
+        """The past-sessions picker (#33): filter, Enter resumes, Esc keeps this session."""
+
+        def _chosen(value: str | None) -> None:
+            if not value:
+                return
+            self.run_command(f"/load {shlex.quote(value)}")
+            flags = [*(["--provider", provider] if provider else []), *([model] if model else [])]
+            if flags:  # --resume --model/--provider: applied to the resumed session
+                self.run_command(shlex.join(["/model", *flags]))
+
+        self.push_screen(
+            ModelPickerScreen(choices, self.session.session_id, heading="Resume a session"),
+            callback=_chosen,
+        )
+
     def get_system_commands(self, screen: Screen[Any]) -> Iterable[SystemCommand]:
         yield from super().get_system_commands(screen)  # pyright: ignore[reportUnknownMemberType]
         yield SystemCommand(
             "Switch model", "Choose the agent's model (Ctrl+O)", self.action_pick_model
         )
+        if self.session.can_list_sessions:
+            yield SystemCommand(
+                "Resume a session",
+                "Pick one of this workspace's past sessions (/load)",
+                lambda: self.run_command("/load"),
+            )
         if self.session.option("provider") is not None:
             yield SystemCommand(
                 "Switch provider",

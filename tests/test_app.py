@@ -186,7 +186,7 @@ async def test_slash_commands(config: Config, workspace: Path) -> None:
     app = make_app(config, workspace)
     async with app.run_test(size=(120, 40)) as pilot:
         await wait_for(pilot, lambda: app.ready)
-        for cmd in ["/help", "/mode", "/config", "/context", "/log", "/bogus", "/open", "/load"]:
+        for cmd in ["/help", "/mode", "/config", "/context", "/log", "/bogus", "/open"]:
             await submit(pilot, cmd)
         await submit(pilot, "/mode auto")
         await wait_for(
@@ -209,10 +209,9 @@ async def test_slash_commands(config: Config, workspace: Path) -> None:
         assert "Unknown config option" in out
         assert "agent stderr" in out
         assert "No editor CLI" in out
-        assert "Usage: /load" in out
 
         await submit(pilot, "/load old-9")
-        await wait_for(pilot, lambda: "Loaded session old-9" in notices(app))
+        await wait_for(pilot, lambda: "Resumed session old-9" in notices(app))
         assert app.query(UserMessage)
 
         await submit(pilot, "/new")
@@ -560,7 +559,7 @@ async def test_mcp_app_detection_and_app_command(config: Config, workspace: Path
 
         # session/load replays tool results, including their app metadata.
         await submit(pilot, "/load old-1")
-        await wait_for(pilot, lambda: "Loaded session old-1" in notices(app))
+        await wait_for(pilot, lambda: "Resumed session old-1" in notices(app))
         assert [a.tool_call_id for a in app.apps] == ["old-app"]
         assert app.query_one(ToolCallWidget).mcp_app is not None
 

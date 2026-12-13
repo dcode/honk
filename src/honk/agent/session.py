@@ -8,7 +8,7 @@ import os
 import shutil
 from contextlib import AsyncExitStack
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
@@ -61,6 +61,39 @@ class ProviderSwitch:
     provider: str | None
     model_before: str | None
     model: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class PastSession:
+    """One entry of the agent's ``session/list`` (#33); Goose fills the optional fields."""
+
+    session_id: str
+    title: str | None = None
+    updated_at: datetime | None = None
+    messages: int | None = None
+    provider: str | None = None
+    model: str | None = None
+    snippet: str | None = None
+
+    @property
+    def label(self) -> str:
+        """What a person recognises the session by: its title, else its last message."""
+        return self.title or self.snippet or self.session_id
+
+
+def _parse_time(value: str | None) -> datetime | None:
+    if not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+
+
+def _meta(meta: dict[str, Any] | None, key: str) -> str | None:
+    value = (meta or {}).get(key)
+    return value if isinstance(value, str) and value else None
 
 
 def agent_error_text(exc: BaseException) -> str:
@@ -139,6 +172,12 @@ class AgentSession:
         caps = self.init.agent_capabilities if self.init else None
         return bool(caps and caps.load_session)
 
+    @property
+    def can_list_sessions(self) -> bool:
+        caps = self.init.agent_capabilities if self.init else None
+        session_caps = caps.session_capabilities if caps else None
+        return bool(session_caps and session_caps.list is not None)
+
     # ------------------------------------------------------------ lifecycle
     async def start(self) -> InitializeResponse:
         argv = resolve_command(self.config.agent.command)
@@ -179,6 +218,7 @@ class AgentSession:
         return self.init
 
     async def new_session(self) -> str:
+        self.client.reset_session()
         resp = await self.conn.new_session(cwd=str(self.cwd), mcp_servers=[])
         self.session_id = resp.session_id
         self.modes = resp.modes
@@ -188,6 +228,7 @@ class AgentSession:
     async def load_session(self, session_id: str) -> None:
         if not self.can_load_session:
             raise RuntimeError("agent does not support session/load")
+        self.client.reset_session()  # nothing approved survives into the loaded session
         resp = await self.conn.load_session(
             cwd=str(self.cwd), session_id=session_id, mcp_servers=[]
         )
@@ -196,6 +237,40 @@ class AgentSession:
         if resp is not None:  # pyright: ignore[reportUnnecessaryComparison]
             self.modes = resp.modes
             self.config_options = list(resp.config_options or [])
+
+    async def list_sessions(self, limit: int = 200) -> list[PastSession]:
+        """This workspace's past sessions, newest first, as the agent lists them (#33).
+
+        Follows ``next_cursor`` up to *limit* entries. Asks Goose for each session's last
+        message too (an extension other agents ignore), for sessions without a title.
+        """
+        if not self.can_list_sessions:
+            raise RuntimeError("agent does not support session/list")
+        out: list[PastSession] = []
+        cursor: str | None = None
+        while len(out) < limit:
+            resp = await self.conn.list_sessions(
+                cwd=str(self.cwd), cursor=cursor, goose={"includeLastMessageSnippet": True}
+            )
+            for info in resp.sessions:
+                meta = info.field_meta
+                count = (meta or {}).get("messageCount")
+                out.append(
+                    PastSession(
+                        session_id=info.session_id,
+                        title=info.title or None,
+                        updated_at=_parse_time(info.updated_at),
+                        messages=count if isinstance(count, int) else None,
+                        provider=_meta(meta, "providerId"),
+                        model=_meta(meta, "modelId"),
+                        snippet=_meta(meta, "lastMessageSnippet"),
+                    )
+                )
+            if not (cursor := resp.next_cursor):
+                break
+        epoch = datetime.min.replace(tzinfo=UTC)
+        out.sort(key=lambda s: s.updated_at or epoch, reverse=True)  # stable: agent order kept
+        return out[:limit]
 
     async def prompt(self, blocks: list[PromptBlock]) -> PromptResponse:
         if self.session_id is None:

@@ -5,6 +5,13 @@
 
 ## Where I left off
 
+- _2026-12-13_ — #33 on `feat/33-session-resume` (draft PR). `honk --continue`,
+  `honk -r/--resume [id]` (bare: picker), `--model`/`--provider` on start, and a bare `/load`
+  picker, all via the agent's `session/list` + `session/load`. Fixed in passing: session-scoped
+  Standing Grants used to survive `/new` and `/load`. Not yet tried against real goose:
+  `honk --continue` in a workspace with goose history, and a `--provider` switch on resume.
+  Not done: a context-size warning on resume (Goose doesn't advertise model context limits over
+  ACP).
 - _2026-12-13_ — #32 on `feat/32-provider-picker` (draft PR). Bare `/model` and `Ctrl+O` open
   the picker with a "⇄ Provider: …" entry; `/provider [name]` and `/model --provider p [m]`
   switch in place via `AgentSession.switch_provider` (Goose's `provider` config option). #33
@@ -216,7 +223,8 @@ flowchart TD
       #11 is merged, so it's unblocked)
 - [ ] **Autocomplete** in the prompt for `/commands` and `@paths` (Textual suggester or popup)
 - [ ] **Auth**: handle `auth_methods` / `auth_required` on `session/new` (call `authenticate`)
-- [ ] **Session picker**: `session/list` (if supported) for `/load` without knowing the id
+- [x] **Session picker**: `session/list` (if supported) for `/load` without knowing the id
+      (#33: `/load`, `honk --resume`, `honk --continue`)
 - [ ] **Live terminal output** inside tool-call widgets (poll `TerminalManager` for embedded
       `terminal` content instead of just showing the id)
 - [ ] **Diff review for client writes**: (absorbed into Tier 2 VULN-01 confirmation gate)

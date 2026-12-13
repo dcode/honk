@@ -409,6 +409,17 @@ class HonkClient:
         self.tracker.clear()
         self.approvals.clear()
 
+    def reset_session(self) -> None:
+        """A new or loaded session starts with nothing approved (ADR-0002, #33).
+
+        Ends any Turn state and revokes every Standing Grant, including session-scoped
+        ones, so neither ``/new`` nor a resumed session inherits the previous session's
+        approvals. Replayed history never creates any. ``/yolo`` is a setting of this
+        honk run, not a grant, and stays as it is.
+        """
+        self.end_turn()
+        self.policy.grants.revoke("all")
+
     def _require_turn(self, method: str) -> None:
         """Active-Turn gate (#11): no acting client RPC outside a Turn."""
         if not self.turn_active:

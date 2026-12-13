@@ -31,6 +31,9 @@ once with `goose configure`); honk runs `goose acp` by default.
 honk                     # full-screen, in the current directory
 honk --inline            # render below the prompt, keep scrollback
 honk -C ~/src/project    # different workspace
+honk --continue          # resume this workspace's newest session
+honk --resume            # pick a past session (or: honk --resume <id>)
+honk --resume --provider openai --model gpt-oss-120b   # resume on another provider/model
 honk --agent "goose acp --with-builtin developer"
 honk doctor              # what did honk detect? (terminal, editor, agent path, context)
 honk init-config         # write a commented example config
@@ -63,6 +66,14 @@ Slash commands:
 `/help /new /clear /mode /model /provider /config /context /open /load /yolo /permissions /app /proxy`
 `/log /quit`.
 Commands the agent advertises (e.g. Goose's own) show up in `/help` and are passed through.
+
+Resuming: the agent keeps each session's history, and honk lists this workspace's sessions with
+`session/list` and brings one back with `session/load`, which replays it into the transcript.
+`/load` with no id (or `honk --resume`) opens a filterable picker showing each session's title or
+last message, age, size and model; Esc keeps the current session. A resumed session comes back on
+the provider and model it last used; `--model`/`--provider` then switch it, checked against the
+agent's choices. Nothing approved in the earlier session carries over: Standing Grants start
+empty in every new or resumed session.
 
 Switching model and provider: a bare `/model` (or `Ctrl+O`) opens a filterable picker showing
 the current provider and model; its first entry changes provider, then lists that provider's

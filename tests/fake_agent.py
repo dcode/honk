@@ -23,6 +23,7 @@ Run as: ``python tests/fake_agent.py``. Behaviour is keyed off the prompt text:
 from __future__ import annotations
 
 import asyncio
+import os
 import shlex
 import sys
 from typing import TYPE_CHECKING, Any
@@ -41,15 +42,19 @@ from acp.schema import (
     FileEditToolCallContent,
     Implementation,
     InitializeResponse,
+    ListSessionsResponse,
     LoadSessionResponse,
     NewSessionResponse,
     PermissionOption,
     PlanEntry,
     PromptCapabilities,
     PromptResponse,
+    SessionCapabilities,
     SessionConfigOptionBoolean,
     SessionConfigOptionSelect,
     SessionConfigSelectOption,
+    SessionInfo,
+    SessionListCapabilities,
     SessionMode,
     SessionModeState,
     SetSessionConfigOptionResponse,
@@ -79,6 +84,16 @@ MODELS = {
 reconfiguring a provider."""
 
 
+CAPS = os.environ.get("FAKE_CAPS", "")
+"""Capabilities to leave out, for tests of agents without them: "noload", "nolist"."""
+
+PAST_SESSIONS = [
+    ("old-2", "Fix the parser", "2026-12-12T10:00:00Z", 12, "large"),
+    ("old-1", "", "2026-12-11T09:00:00Z", 4, "small"),
+]
+"""What session/list returns: (id, title, updated_at, message count, model), newest first."""
+
+
 class FakeAgent:
     def __init__(self) -> None:
         self.client: Client | None = None
@@ -97,7 +112,11 @@ class FakeAgent:
         return InitializeResponse(
             protocol_version=min(protocol_version, PROTOCOL_VERSION),
             agent_capabilities=AgentCapabilities(
-                load_session=True, prompt_capabilities=PromptCapabilities(embedded_context=True)
+                load_session="noload" not in CAPS,
+                prompt_capabilities=PromptCapabilities(embedded_context=True),
+                session_capabilities=SessionCapabilities(
+                    list=None if "nolist" in CAPS else SessionListCapabilities()
+                ),
             ),
             agent_info=Implementation(name="fake", title="Fake Agent", version="9.9"),
         )
@@ -154,8 +173,32 @@ class FakeAgent:
             ),
         )
 
+    async def list_sessions(
+        self, cwd: str | None = None, cursor: str | None = None, **_: Any
+    ) -> ListSessionsResponse:
+        """Like goose: newest first, one per page here so paging is exercised (#33)."""
+        past = [] if os.environ.get("FAKE_SESSIONS") == "none" else PAST_SESSIONS
+        index = int(cursor or 0)
+        page = [
+            SessionInfo(
+                session_id=sid,
+                cwd=cwd or "/",
+                title=title,
+                updated_at=updated,
+                field_meta={"messageCount": count, "providerId": "fake", "modelId": model},
+            )
+            for sid, title, updated, count, model in past[index : index + 1]
+        ]
+        more = index + 1 < len(past)
+        return ListSessionsResponse(sessions=page, next_cursor=str(index + 1) if more else None)
+
     async def load_session(self, cwd: str, session_id: str, **_: Any) -> LoadSessionResponse:
         assert self.client
+        if session_id == "missing":
+            raise RequestError(-32603, "Internal error", f"Session not found: {session_id}")
+        # Like goose, a loaded session comes back on the provider and model it last used.
+        self.provider = "fake"
+        self.model = next((p[4] for p in PAST_SESSIONS if p[0] == session_id), self.model)
         self.cancelled[session_id] = asyncio.Event()
         from acp.schema import UserMessageChunk
 

@@ -30,6 +30,24 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--inline", action="store_true", default=None, help="run inline, not fullscreen")
     p.add_argument("--no-ide", action="store_true", help="disable editor context detection")
     p.add_argument("--yolo", action="store_true", help="auto-approve every tool call")
+    resume = p.add_argument_group("sessions")
+    which = resume.add_mutually_exclusive_group()
+    which.add_argument(
+        "--continue",
+        dest="continue_last",
+        action="store_true",
+        help="resume the newest session in this workspace",
+    )
+    which.add_argument(
+        "-r",
+        "--resume",
+        nargs="?",
+        const="",
+        metavar="ID",
+        help="resume session ID, or pick one of this workspace's past sessions",
+    )
+    resume.add_argument("--model", help="start on this model (checked against the agent's list)")
+    resume.add_argument("--provider", help="start on this provider (the agent's provider option)")
 
     sub = p.add_subparsers(dest="command")
     sub.add_parser("doctor", help="print detected environment and configuration")
@@ -122,10 +140,17 @@ def main(argv: list[str] | None = None) -> int:
             pass
 
     from honk.tui import HonkApp  # noqa: PLC0415 - keep `doctor` fast
+    from honk.tui.resume import Startup  # noqa: PLC0415
 
     term = detect(editor_cli_override=cfg.ide.cli)
     if cfg.ide.mode == "off":
         term = replace(term, notes=[])
-    app = HonkApp(cfg, cwd, term)
+    startup = Startup(
+        resume=args.resume,
+        continue_last=args.continue_last,
+        model=args.model,
+        provider=args.provider,
+    )
+    app = HonkApp(cfg, cwd, term, startup=startup)
     app.run(inline=cfg.ui.inline)
     return app.return_code or 0
