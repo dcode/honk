@@ -271,12 +271,12 @@ async def test_read_device_is_rejected(workspace: Path, events: RecordingEvents)
 
 
 def _big_file(workspace: Path) -> tuple[Path, list[str]]:
-    """A ~2.4 MB file of numbered lines with mixed line endings."""
+    """A ~2.4 MB file of numbered lines with mixed line endings (the lines as read: "\\n")."""
     lines = [f"line {i:06d} {'é' * 40}" + ("\r\n" if i % 3 == 0 else "\n") for i in range(30_000)]
     path = workspace / "big.txt"
     path.write_bytes("".join(lines).encode())
     assert path.stat().st_size > 2 * READ_LIMIT_BYTES
-    return path, lines
+    return path, [line.replace("\r\n", "\n") for line in lines]
 
 
 async def test_read_large_file_in_pages(workspace: Path, events: RecordingEvents) -> None:
@@ -322,8 +322,9 @@ async def test_read_slice_line_endings_and_invalid_utf8(
     path = workspace / "mixed.txt"
     path.write_bytes(b"a\r\nb\rc\n\xff\xfe\nlast")
     client = _reader(workspace, events)
-    assert (await client.read_text_file("s", str(path))).content == "a\r\nb\rc\n��\nlast"
-    assert (await client.read_text_file("s", str(path), line=2, limit=2)).content == "b\rc\n"
+    # Every line ending comes back as "\n", as with universal newlines before #9.
+    assert (await client.read_text_file("s", str(path))).content == "a\nb\nc\n��\nlast"
+    assert (await client.read_text_file("s", str(path), line=2, limit=2)).content == "b\nc\n"
     assert (await client.read_text_file("s", str(path), line=5)).content == "last"
     assert (await client.read_text_file("s", str(path), limit=0)).content == ""
 
@@ -332,8 +333,8 @@ def test_read_text_slice_crlf_split_across_chunks(tmp_path: Path) -> None:
     path = tmp_path / "crlf.txt"
     # A "\r\n" straddling a chunk boundary is still one line ending.
     path.write_bytes(b"x" * (CHUNK_CHARS - 1) + b"\r\nnext\r\n")
-    assert read_text_slice(path, line=2, limit=1) == "next\r\n"
-    assert read_text_slice(path, line=1, limit=1) == "x" * (CHUNK_CHARS - 1) + "\r\n"
+    assert read_text_slice(path, line=2, limit=1) == "next\n"
+    assert read_text_slice(path, line=1, limit=1) == "x" * (CHUNK_CHARS - 1) + "\n"
 
 
 # ------------------------------------------------ terminal/create clamp (#9, VULN-07)

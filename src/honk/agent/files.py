@@ -24,7 +24,8 @@ CHUNK_CHARS = 64 * 1024
 """Longest piece of a line read at once, so one huge line can't fill memory."""
 
 # Open flags: never block on a FIFO swapped in after the stat (POSIX), and no newline
-# translation (Windows). Both are no-ops for a regular file.
+# translation by the OS (Windows): `_pieces` finds every line ending itself and returns
+# it as "\n". Both flags are no-ops for a regular file.
 _OPEN_FLAGS = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
 
 
@@ -62,7 +63,8 @@ def _require_regular(mode: int) -> None:
 def _pieces(text: TextIO) -> Iterator[tuple[str, bool]]:
     """``(piece, ends_line)`` pairs: each line in pieces of at most :data:`CHUNK_CHARS`.
 
-    Lines end at ``\\n``, ``\\r\\n`` or ``\\r`` and keep their ending. A size-limited
+    Lines end at ``\\n``, ``\\r\\n`` or ``\\r``, and every ending is returned as ``\\n``,
+    as ``Path.read_text`` (universal newlines) did before streaming. A size-limited
     ``readline`` can split ``\\r\\n`` in two, so a piece ending in ``\\r`` takes a
     following lone ``\\n`` with it.
     """
@@ -71,9 +73,10 @@ def _pieces(text: TextIO) -> Iterator[tuple[str, bool]]:
         pending = ""
         if piece.endswith("\r"):
             pending = text.readline(CHUNK_CHARS)
-            if pending.startswith("\n"):
-                piece, pending = piece + "\n", pending[1:]
-            yield piece, True
+            pending = pending.removeprefix("\n")
+            yield piece[:-1] + "\n", True
+        elif piece.endswith("\r\n"):
+            yield piece[:-2] + "\n", True
         else:
             yield piece, piece.endswith("\n")
 
