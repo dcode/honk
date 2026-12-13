@@ -99,6 +99,21 @@ config.py:      pydantic models loaded from TOML
   skips it. Names are matched case-insensitively on Windows. Limits: the denylist is
   best-effort (programs read many variables); the program name is looked up on honk's own
   `PATH`; on Windows a `.bat`/`.cmd` still runs through `cmd.exe`.
+- **Resource caps and context escaping** (#9, VULN-07/VULN-09). `fs/read_text_file`
+  (`agent/files.py::read_text_slice`) `stat`s the path before opening it: missing is
+  `resource_not_found`; a directory, FIFO, socket or device is `invalid_params` and is never
+  opened, so a FIFO can't hang honk (the open is also non-blocking and re-checked with
+  `fstat`, in case the path is swapped). It then streams the `line`/`limit` range in
+  64 Ki-character pieces, still decoding with `errors="replace"`; lines end at `\n`, `\r\n`
+  or `\r`. A response carries at most 1,000,000 UTF-8 bytes: a bigger slice, including a
+  whole-file read of a file over 1 MB, is `invalid_params` with a hint naming a `line`/`limit`
+  that fits, so memory stays bounded whatever the file. `terminal/create` clamps
+  `output_byte_limit` to 1,000,000 bytes (missing or non-positive means 1,000,000). Every value
+  honk interpolates into the `<editor-context>` block (paths and the `source` attribute, now
+  written `source="vscode"`) goes through `agent/framing.py::escape_framed`: control characters
+  (C0 including `\r`/`\n`, DEL, C1, U+2028/9) are removed and `< > & " '` HTML-escaped, so a
+  filename can't close the block or forge a line of context. honk's own wording isn't escaped;
+  other framed text (e.g. a future `/compact` summary, #37) should use the same helper.
 - **fs sandbox**: client `fs/*` requests must be absolute paths inside the workspace unless
   `[fs].allow_outside_workspace`. (Goose's own developer tools edit files directly and are not
   covered by this; they are governed by the permission prompts.)

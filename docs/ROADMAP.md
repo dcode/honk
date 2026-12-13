@@ -5,6 +5,14 @@
 
 ## Where I left off
 
+- _2026-12-12_ — #9 (VULN-07, VULN-09) on `feat/9-caps-escaping` (draft PR).
+  `fs/read_text_file` reads regular files only (a directory, FIFO, socket or device is
+  `invalid_params`, checked with `stat` before any open) and streams the `line`/`limit` range
+  (`agent/files.py`). A response is capped at 1,000,000 UTF-8 bytes; a bigger slice gets
+  `invalid_params` with a `line`/`limit` hint. `terminal/create` clamps `output_byte_limit` to
+  1,000,000. `<editor-context>` values go through `agent/framing.py::escape_framed` (control
+  characters stripped, `< > & " '` escaped); reuse it for #37's `/compact` framing. Follow-up:
+  update the VULN-07/VULN-09 threat-model rows on dcode/honk#30.
 - _2026-12-12_ — #14 (VULN-06) on `feat/14-mention-confinement` (draft PR). `@mentions` embed
   automatically only for non-sensitive files inside the workspace (symlinks resolved).
   Anything else is a Flagged mention: `⚠` in the live context-bar preview and an
@@ -141,9 +149,9 @@ flowchart TD
 - [x] **VULN-06** (#14): Restrict `@mention` auto-embedding to workspace files; require confirmation
       before attaching outside-workspace or deny-listed paths (`~/.ssh`, `~/.aws`, `.env*`); show
       attachments before sending
-- [ ] **VULN-07**: Check `is_file()`, stream file reads with size cap, and clamp
+- [x] **VULN-07** (#9): Check `is_file()`, stream file reads with size cap, and clamp
       `output_byte_limit` to 1 MB maximum
-- [ ] **VULN-09**: Sanitize/escape or drop XML-like tag wrapper around `<editor-context>`
+- [x] **VULN-09** (#9): Sanitize/escape or drop XML-like tag wrapper around `<editor-context>`
 
 ### Tier 4: Documentation
 

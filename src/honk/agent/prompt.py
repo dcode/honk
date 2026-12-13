@@ -22,6 +22,7 @@ from acp.schema import (
     TextResourceContents,
 )
 
+from honk.agent.framing import escape_framed
 from honk.agent.paths import PathClass, PathPolicy
 
 if TYPE_CHECKING:
@@ -133,19 +134,27 @@ def resource_for(
 
 
 def editor_context_text(snap: EditorSnapshot, cwd: Path) -> str | None:
+    """The ``<editor-context>`` block, or ``None`` if there is nothing to say.
+
+    Every interpolated value (paths, the source) goes through :func:`escape_framed`
+    (#9, VULN-09), so a crafted filename can't close the block or add a line to it.
+    """
+
+    def shown(paths: list[Path]) -> str:
+        return ", ".join(escape_framed(_display(p, cwd)) for p in paths)
+
     lines: list[str] = []
     if (active := snap.active) is not None:
-        lines.append(f"Active file in the user's editor: {_display(active, cwd)}")
+        lines.append(f"Active file in the user's editor: {shown([active])}")
     others = [p for p in snap.open_paths if p != active][:MAX_CONTEXT_FILES]
     if others:
-        lines.append("Other open editor tabs: " + ", ".join(_display(p, cwd) for p in others))
+        lines.append(f"Other open editor tabs: {shown(others)}")
     if snap.modified:
-        mod = snap.modified[:MAX_CONTEXT_FILES]
-        lines.append("Files with uncommitted changes: " + ", ".join(_display(p, cwd) for p in mod))
+        lines.append(f"Files with uncommitted changes: {shown(snap.modified[:MAX_CONTEXT_FILES])}")
     if not lines:
         return None
     body = "\n".join(lines)
-    return f"<editor-context source={snap.source!r}>\n{body}\n</editor-context>"
+    return f'<editor-context source="{escape_framed(snap.source)}">\n{body}\n</editor-context>'
 
 
 def build_prompt(

@@ -7,10 +7,12 @@ from typing import TYPE_CHECKING
 import pytest
 
 from honk.agent.terminals import (
+    OUTPUT_LIMIT_MAX,
     ManagedTerminal,
     ShellSyntaxError,
     TerminalError,
     TerminalManager,
+    clamp_output_limit,
     command_argv,
 )
 
@@ -162,3 +164,28 @@ def test_truncation_utf8_boundary() -> None:
     assert len(t.buffer) <= 5
     assert t.text() == "xyz" or t.text().endswith("xyz")
     assert "�" not in t.text()
+
+
+@pytest.mark.parametrize(
+    ("requested", "limit"),
+    [
+        (None, OUTPUT_LIMIT_MAX),
+        (0, OUTPUT_LIMIT_MAX),
+        (-1, OUTPUT_LIMIT_MAX),
+        (1, 1),
+        (OUTPUT_LIMIT_MAX, OUTPUT_LIMIT_MAX),
+        (OUTPUT_LIMIT_MAX + 1, OUTPUT_LIMIT_MAX),
+        (2**62, OUTPUT_LIMIT_MAX),
+    ],
+)
+def test_clamp_output_limit(requested: int | None, limit: int) -> None:
+    assert OUTPUT_LIMIT_MAX == 1_000_000
+    assert clamp_output_limit(requested) == limit
+
+
+async def test_create_clamps_agent_output_limit(tmp_path: Path) -> None:
+    mgr = TerminalManager()
+    big = await mgr.create(sys.executable, ["-c", "pass"], cwd=tmp_path, output_byte_limit=2**40)
+    default = await mgr.create(sys.executable, ["-c", "pass"], cwd=tmp_path)
+    assert big.byte_limit == default.byte_limit == OUTPUT_LIMIT_MAX
+    await mgr.close()
