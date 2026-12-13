@@ -27,6 +27,7 @@ from honk.ide import EditorSnapshot, collect_context, open_in_editor
 from honk.proxy.client import fetch_usage, model_notes, status_line
 from honk.tui.commands import CommandRouter
 from honk.tui.screens import (
+    PICK_PROVIDER,
     AttachChoice,
     AttachmentScreen,
     ModelPickerScreen,
@@ -168,7 +169,8 @@ class HonkApp(App[None]):
         if self.session.modes is not None:
             parts.append(f"mode: {self.session.modes.current_mode_id}")
         if (model := self.model_option()) is not None:
-            parts.append(f"model: {model.current_value}")
+            provider = self.session.option_value("provider")
+            parts.append(f"model: {model.current_value}" + (f" ({provider})" if provider else ""))
         parts.append(short_path(self.cwd))
         if badges := self.term.badges():
             parts.append("[" + ", ".join(badges) + "]")
@@ -330,11 +332,14 @@ class HonkApp(App[None]):
         self.notify("Not sent: the prompt is back in the input.", timeout=3)
 
     @work(group="command")
-    async def run_command(self, line: str) -> None:
+    async def run_command(self, line: str, then: Callable[[], None] | None = None) -> None:
+        """Run a slash command in order with the others; then call *then*, if given."""
         self._pending_commands += 1
         try:
             async with self._command_lock:  # run in submission order, one at a time
                 await self.commands.dispatch(line)
+            if then is not None:
+                then()
         except Exception as exc:
             await self.notice(f"/{line[1:].split(' ', maxsplit=1)[0]} failed: {exc}", "error")
         finally:
@@ -532,16 +537,19 @@ class HonkApp(App[None]):
         return find_option(self.session.config_options, "model")
 
     def action_pick_model(self) -> None:
-        """Switch model without touching the prompt being typed (#25)."""
+        """Switch model, or provider, without touching the prompt being typed (#25, #32)."""
         option = self.model_option()
+        provider = self.session.option("provider")
         choices = option_choices(option) if option is not None else []
-        if not choices:
+        if not choices and provider is None:
             self.notify("This agent doesn't offer a model choice over ACP.", severity="warning")
             return
-        current = getattr(option, "current_value", None)
+        current = option.current_value if option is not None else None
 
         def _chosen(value: str | None) -> None:
-            if value and value != current:
+            if value == PICK_PROVIDER:
+                self.action_pick_provider()
+            elif value and value != current:
                 # Same path as /model: runs in a worker, never blocks typing.
                 self.run_command(f"/model {shlex.quote(value)}")
 
@@ -550,7 +558,31 @@ class HonkApp(App[None]):
                 choices,
                 current if isinstance(current, str) else None,
                 notes=model_notes(self.proxy_usage),
+                provider=str(provider.current_value) if provider is not None else None,
             ),
+            callback=_chosen,
+        )
+
+    def action_pick_provider(self) -> None:
+        """Choose a provider, switch to it in place, then pick one of its models (#32)."""
+        provider = self.session.option("provider")
+        if provider is None:
+            self.notify("This agent doesn't offer a provider choice over ACP.", severity="warning")
+            return
+        current = str(provider.current_value)
+
+        def _chosen(value: str | None) -> None:
+            if not value or value == current:
+                return
+
+            def _then() -> None:  # only if the switch worked: the new provider's models
+                if self.session.option_value("provider") == value:
+                    self.action_pick_model()
+
+            self.run_command(f"/provider {shlex.quote(value)}", then=_then)
+
+        self.push_screen(
+            ModelPickerScreen(option_choices(provider), current, heading="Switch provider"),
             callback=_chosen,
         )
 
@@ -559,6 +591,12 @@ class HonkApp(App[None]):
         yield SystemCommand(
             "Switch model", "Choose the agent's model (Ctrl+O)", self.action_pick_model
         )
+        if self.session.option("provider") is not None:
+            yield SystemCommand(
+                "Switch provider",
+                "Move this session to another provider",
+                self.action_pick_provider,
+            )
 
     # --------------------------------------------------------------- quitting
     @on(PromptInput.QuitRequested)

@@ -240,10 +240,6 @@ async def test_model_values_are_checked(config: Config, workspace: Path) -> None
             option = app.model_option()
             return option.current_value if option else None
 
-        # The reported line: the flag and all used to go to the agent as the model name.
-        await submit(pilot, "/model --provider openai gemini-4-neon-with-tools")
-        await wait_for(pilot, lambda: "/model doesn't take --provider" in notices(app))
-        assert "doesn't offer a provider choice over ACP" in notices(app)
         await submit(pilot, "/model large -x")
         await wait_for(pilot, lambda: "/model doesn't take -x" in notices(app))
         await submit(pilot, "/model larg")
@@ -253,7 +249,7 @@ async def test_model_values_are_checked(config: Config, workspace: Path) -> None
         await submit(pilot, "/config model --flag")
         await wait_for(pilot, lambda: "'--flag' is a flag, not a model value" in notices(app))
         await submit(pilot, "/model --custom")
-        await wait_for(pilot, lambda: "Usage: /model --custom <model>" in notices(app))
+        await wait_for(pilot, lambda: "Usage: /model [--provider" in notices(app))
         assert model() == "small"  # none of the above was sent
 
         await submit(pilot, "/model LARGE")  # matched case-insensitively
@@ -263,6 +259,53 @@ async def test_model_values_are_checked(config: Config, workspace: Path) -> None
         await wait_for(pilot, lambda: model() == "small")
         await submit(pilot, "/model --custom unlisted-1")  # the agent's list isn't exhaustive
         await wait_for(pilot, lambda: model() == "unlisted-1")
+
+
+async def test_provider_switch_in_place(config: Config, workspace: Path) -> None:
+    """#32: providers switch through the agent's provider option, conversation kept."""
+    app = make_app(config, workspace)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await wait_for(pilot, lambda: app.ready)
+        session = app.session
+
+        def pair() -> tuple[str | None, str | None]:
+            return session.option_value("provider"), session.option_value("model")
+
+        await submit(pilot, "hello")  # a conversation to keep
+        await wait_for(pilot, lambda: not app.busy and bool(app.query(AgentMessage)))
+        sid = session.session_id
+        assert "model: small (fake)" in str(app.query_one("#status-bar", Static).render())
+
+        # The #31 report's form now works: provider and model in one go.
+        await submit(pilot, "/model --provider other o-max")
+        await wait_for(pilot, lambda: pair() == ("other", "o-max"))
+        assert "provider → other · model o-max" in notices(app)
+        assert session.session_id == sid  # same session: no restart, no reload
+        assert "model: o-max (other)" in str(app.query_one("#status-bar", Static).render())
+
+        await submit(pilot, "/provider Fake")  # by display name; the provider's default model
+        await wait_for(pilot, lambda: pair() == ("fake", "small"))
+        await submit(pilot, "/model --provider=other")
+        await wait_for(pilot, lambda: pair() == ("other", "o-mini"))
+
+        # Errors are notices, not raw API errors, and say what did change.
+        await submit(pilot, "/provider nope")
+        await wait_for(
+            pilot, lambda: "Provider not changed: unknown provider 'nope'" in notices(app)
+        )
+        await submit(pilot, "/provider broken")
+        await wait_for(
+            pilot, lambda: "Configuration value not found: BROKEN_API_KEY" in notices(app)
+        )
+        assert "Internal error" not in notices(app)
+        assert pair() == ("other", "o-mini")
+        await submit(pilot, "/model --provider fake o-max")  # o-max is other's, not fake's
+        await wait_for(pilot, lambda: "Model not changed: unknown model 'o-max'" in notices(app))
+        assert pair() == ("fake", "small")
+        assert "provider → fake, model small" in notices(app)
+        await submit(pilot, "/model --provider")
+        await wait_for(pilot, lambda: "--provider needs a provider name" in notices(app))
+        assert session.session_id == sid
 
 
 async def test_keyboard_actions(config: Config, workspace: Path) -> None:
@@ -394,7 +437,7 @@ async def test_commands_run_in_order(config: Config, workspace: Path) -> None:
         await wait_for(pilot, lambda: "model → large" in notices(app))
         out = notices(app)
         assert out.index("model → slow") < out.index("model → large")
-        assert app.session.config_options[0].current_value == "large"
+        assert app.session.option_value("model") == "large"
 
 
 async def test_streaming_is_coalesced(

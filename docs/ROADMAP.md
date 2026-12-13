@@ -5,6 +5,11 @@
 
 ## Where I left off
 
+- _2026-12-13_ — #32 on `feat/32-provider-picker` (draft PR). Bare `/model` and `Ctrl+O` open
+  the picker with a "⇄ Provider: …" entry; `/provider [name]` and `/model --provider p [m]`
+  switch in place via `AgentSession.switch_provider` (Goose's `provider` config option). #33
+  should call `switch_provider`/`choose` after `session/load`. Not yet tried against real
+  goose: switch google → `custom_gvirt` and check the next prompt goes there.
 - _2026-12-12_ — #31 on `fix/31-model-args` (draft PR). `/model` and `/config` check values
   against the advertised choices (`agent/options.py`, shared with the picker and #33's
   `--resume --model`); flags are refused with usage, never sent. Goose 1.61.1 (read from source)

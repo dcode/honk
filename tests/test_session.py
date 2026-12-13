@@ -11,7 +11,15 @@ from acp import RequestError
 from acp.schema import TextContentBlock
 
 from honk.agent.apps import parse_mcp_app
-from honk.agent.session import AgentSession, AgentStartError, resolve_command
+from honk.agent.options import InvalidValueError
+from honk.agent.session import (
+    AgentSession,
+    AgentStartError,
+    OptionUnavailableError,
+    ProviderSwitch,
+    agent_error_text,
+    resolve_command,
+)
 from honk.config import AgentConfig, Config
 
 if TYPE_CHECKING:
@@ -95,11 +103,61 @@ async def test_modes_and_config(session: AgentSession) -> None:
     with pytest.raises(ValueError, match="unknown mode"):
         await session.set_mode("nope")
     await session.set_config_option("model", "large")
-    assert session.config_options[0].current_value == "large"
+    assert session.option_value("model") == "large"
     session.apply_mode("ask")
     assert session.modes.current_mode_id == "ask"
     session.apply_config_options([])
     assert session.config_options == []
+
+
+async def test_choose_checks_before_sending(session: AgentSession) -> None:
+    """#31: the session-level setter #33's --resume --model uses."""
+    assert await session.choose("model", "LARGE") == "large"
+    assert session.option_value("model") == "large"
+    with pytest.raises(InvalidValueError, match="did you mean `large`"):
+        await session.choose("model", "larg")
+    with pytest.raises(OptionUnavailableError, match="doesn't offer a mode choice"):
+        await session.choose("mode", "auto")  # a mode, not a config option, on this agent
+    assert session.option_value("model") == "large"
+
+
+async def test_switch_provider_in_place(session: AgentSession) -> None:
+    """#32: same session, new provider; the model is checked against the new list."""
+    sid = session.session_id
+    assert await session.switch_provider("other", "o-max") == ProviderSwitch(
+        "fake", "other", "small", "o-max"
+    )
+    assert session.session_id == sid
+    # Already on that provider: only the model changes.
+    assert await session.switch_provider("other", "o-mini") == ProviderSwitch(
+        "other", "other", "o-max", "o-mini"
+    )
+    with pytest.raises(RequestError) as err:
+        await session.switch_provider("broken")
+    assert agent_error_text(err.value).endswith("Configuration value not found: BROKEN_API_KEY")
+    assert session.option_value("provider") == "other"
+
+
+async def test_switch_provider_after_load(session: AgentSession) -> None:
+    """#33 resumes a session, then switches it with the same call."""
+    await session.load_session("old-2")
+    done = await session.switch_provider("other", "o-max")
+    assert (done.provider, done.model, session.session_id) == ("other", "o-max", "old-2")
+
+
+async def test_switch_provider_without_the_option(session: AgentSession) -> None:
+    session.apply_config_options([o for o in session.config_options if o.id != "provider"])
+    with pytest.raises(OptionUnavailableError, match="doesn't offer a provider choice"):
+        await session.switch_provider("other")
+
+
+def test_agent_error_text() -> None:
+    assert agent_error_text(RequestError(-32603, "Internal error", "the reason")) == "the reason"
+    assert agent_error_text(RequestError(-32602, "Invalid params", {"x": 1})) == (
+        'Invalid params: {"x": 1}'
+    )
+    assert agent_error_text(RequestError(-32603, "Internal error")) == "Internal error"
+    assert agent_error_text(ValueError("plain")) == "plain"
 
 
 async def test_load_session(session: AgentSession, events: RecordingEvents) -> None:

@@ -132,6 +132,17 @@ config.py:      pydantic models loaded from TOML
   never a value; booleans take on/off words only. `/model`, `/config`, the `Ctrl+O` picker and
   session resume (#33) all use it, so `session/set_config_option` only ever gets an advertised
   value, unless `--custom` says the agent's list isn't exhaustive.
+- **Provider switches happen in place** (#32). `AgentSession.switch_provider(provider, model)`
+  sets the agent's `provider` config option, then checks the model against the *new*
+  provider's list (it isn't known before) and sets it. Goose 1.61.1 switches the session's
+  provider in-process: same session id, conversation kept, its global default untouched; its
+  `session/load` restores the provider the session last used. Session resume (#33) reuses
+  this call after a load. If the provider switches but the model is refused, the notice says
+  the provider did change. Agents without a `provider` option get a "set it in `[agent] env`
+  and restart" notice; a restart-and-`session/load` fallback for them is future work. Agent
+  errors are shown through `agent_error_text`, which surfaces the JSON-RPC `data` (where Goose
+  puts the reason) instead of "Internal error". With the rate-limit proxy on, a switch to a
+  provider that doesn't use `[proxy] agent_host_env` simply bypasses the proxy.
 - **Editor context is advisory**: every provider is best-effort and must never raise into the UI.
   It is sent as an `<editor-context>` text block plus a `resource_link` for the active file
   (links are baseline ACP; embedding is only used for explicit `@mentions` when the agent
