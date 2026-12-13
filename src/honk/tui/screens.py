@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, ClassVar, Literal, cast
+from typing import TYPE_CHECKING, ClassVar, Literal
 
 from rich.text import Text
 from textual.binding import Binding, BindingType
@@ -20,6 +20,7 @@ if TYPE_CHECKING:
     from textual import events
     from textual.app import ComposeResult
 
+    from honk.agent.options import Choice
     from honk.agent.prompt import Mention
 
 # Rows the dialog needs besides the detail pane: heading (+margin), the "more"
@@ -167,29 +168,6 @@ class PermissionScreen(ModalScreen[str | None]):
         self.dismiss(None)
 
 
-@dataclass(frozen=True, slots=True)
-class ModelChoice:
-    value: str
-    name: str
-    description: str | None = None
-
-
-def model_choices(option: object) -> list[ModelChoice]:
-    """Flatten an ACP select config option (plain or grouped) into choices."""
-    out: list[ModelChoice] = []
-    items: list[object] = list(getattr(option, "options", None) or [])
-    for item in items:
-        nested: object = getattr(item, "options", None)
-        group: list[object] = cast("list[object]", nested) if isinstance(nested, list) else [item]
-        for choice in group:
-            value: object = getattr(choice, "value", None)
-            if isinstance(value, str):
-                name: object = getattr(choice, "name", None) or value
-                desc: object = getattr(choice, "description", None)
-                out.append(ModelChoice(value, str(name), desc if isinstance(desc, str) else None))
-    return out
-
-
 class ModelPickerScreen(ModalScreen[str | None]):
     """Pick the agent's model without touching the prompt being typed (#25).
 
@@ -200,7 +178,7 @@ class ModelPickerScreen(ModalScreen[str | None]):
 
     def __init__(
         self,
-        choices: list[ModelChoice],
+        choices: list[Choice],
         current: str | None,
         notes: dict[str, str] | None = None,
     ) -> None:

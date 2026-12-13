@@ -63,6 +63,11 @@ Slash commands:
 `/help /new /clear /mode /model /config /context /open /load /yolo /permissions /app /proxy /log /quit`.
 Commands the agent advertises (e.g. Goose's own) show up in `/help` and are passed through.
 
+`/model <model>` and `/config <id> <value>` check the value against the choices the agent
+advertises before sending it (case-insensitive, by value or display name), and suggest near
+matches for a typo. A flag such as `/model --provider …` is refused, not sent: with Goose, switch
+provider with `/config provider <provider>`. `--custom` sends a model the agent doesn't list.
+
 ## Rate-limit proxy
 
 If your LLM gateway enforces per-key quotas, `honk proxy` keeps every client under them.

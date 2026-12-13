@@ -5,17 +5,12 @@ from __future__ import annotations
 import asyncio
 from typing import TYPE_CHECKING
 
-from acp.schema import (
-    SessionConfigOptionSelect,
-    SessionConfigSelectGroup,
-    SessionConfigSelectOption,
-)
 from textual.widgets import Checkbox, Input, OptionList
 
 from honk import prefs
 from honk.config import Config, UiConfig
 from honk.tui.app import SKIP_QUIT_CONFIRM, HonkApp
-from honk.tui.screens import ModelChoice, ModelPickerScreen, QuitScreen, model_choices
+from honk.tui.screens import ModelPickerScreen, QuitScreen
 from honk.tui.widgets import PromptInput
 from tests.test_app import make_app, notices, wait_for
 
@@ -56,7 +51,7 @@ async def test_model_picker_keeps_the_prompt(config: Config, workspace: Path) ->
         await pilot.press("ctrl+o")
         await wait_for(pilot, lambda: isinstance(app.screen, ModelPickerScreen))
         options = app.screen.query_one("#model-list", OptionList)
-        assert options.option_count == 2
+        assert options.option_count == 3
         labels = [str(options.get_option_at_index(i).prompt) for i in range(2)]
         assert labels == ["● Small  (small)", "  Large  (large)"]  # current model marked
         await pilot.press(*"lar")
@@ -107,27 +102,6 @@ async def test_palette_entry_and_no_model_option(config: Config, workspace: Path
         await pilot.press("ctrl+o")
         await pilot.pause()
         assert not isinstance(app.screen, ModelPickerScreen)
-
-
-def test_model_choices_flattens_groups() -> None:
-    grouped = SessionConfigOptionSelect(
-        id="model",
-        name="Model",
-        type="select",
-        current_value="b",
-        options=[
-            SessionConfigSelectGroup(
-                group="g",
-                name="G",
-                options=[
-                    SessionConfigSelectOption(value="a", name="A", description="first"),
-                    SessionConfigSelectOption(value="b", name="B"),
-                ],
-            )
-        ],
-    )
-    assert model_choices(grouped) == [ModelChoice("a", "A", "first"), ModelChoice("b", "B")]
-    assert model_choices(None) == []
 
 
 # ------------------------------------------------------------------ Ctrl+D

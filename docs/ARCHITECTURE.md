@@ -125,6 +125,13 @@ config.py:      pydantic models loaded from TOML
   server injects itself). `agent/apps.py` parses it defensively, since it's an unstable extension,
   and the TUI shows a marker plus `/app`. Rendering needs a browser; the planned local bridge and
   its security constraints are in #18.
+- **Config values are checked before they're sent** (#31). `agent/options.py` is the one place
+  that finds a config option (`find_option`: by id, then by category) and turns typed text into
+  the value to send (`resolve_value`): exact value, else a unique case-insensitive match on value
+  or display name, with near-match suggestions otherwise. Anything starting with `-` is a flag,
+  never a value; booleans take on/off words only. `/model`, `/config`, the `Ctrl+O` picker and
+  session resume (#33) all use it, so `session/set_config_option` only ever gets an advertised
+  value, unless `--custom` says the agent's list isn't exhaustive.
 - **Editor context is advisory**: every provider is best-effort and must never raise into the UI.
   It is sent as an `<editor-context>` text block plus a `resource_link` for the active file
   (links are baseline ACP; embedding is only used for explicit `@mentions` when the agent
