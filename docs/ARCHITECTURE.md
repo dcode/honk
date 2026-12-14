@@ -143,6 +143,19 @@ config.py:      pydantic models loaded from TOML
   errors are shown through `agent_error_text`, which surfaces the JSON-RPC `data` (where Goose
   puts the reason) instead of "Internal error". With the rate-limit proxy on, a switch to a
   provider that doesn't use `[proxy] agent_host_env` simply bypasses the proxy.
+- **Session resume uses the agent's own store** (#33). honk keeps no history or index: the
+  picker and `--continue` come from `session/list` for the workspace (paged; Goose adds title,
+  message count, provider, model and, on request, the last message), and a session comes back
+  with `session/load`, which replays it. Goose 1.61.1 has no `session/resume`, and a replay is
+  what a fresh transcript needs, so honk always loads. `--continue`/`--resume <id>` load before
+  any `session/new`; failing that (unknown id, no `loadSession`, no `session/list`) honk says
+  why and starts a new session. A bare `--resume` starts a new session first and opens the
+  picker over it, so Esc leaves a usable session. `--model`/`--provider` apply afterwards via
+  `choose`/`switch_provider` (#31, #32). `HonkClient.reset_session()` runs on every
+  `session/new` and `session/load`: Turn state, Prior Approvals and *all* Standing Grants,
+  session-scoped ones included, are dropped (ADR-0002), so neither `/new` nor a resume
+  inherits approvals; replayed tool calls never create any. `/yolo` is a setting of the honk
+  run, not a grant, and stays.
 - **Editor context is advisory**: every provider is best-effort and must never raise into the UI.
   It is sent as an `<editor-context>` text block plus a `resource_link` for the active file
   (links are baseline ACP; embedding is only used for explicit `@mentions` when the agent

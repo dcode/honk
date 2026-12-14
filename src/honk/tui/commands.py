@@ -21,6 +21,7 @@ from honk.agent.session import OptionUnavailableError, agent_error_text
 from honk.ide import collect_context, open_in_editor
 from honk.proxy.client import fetch_usage, fmt_count
 from honk.proxy.client import rows as usage_rows
+from honk.tui.resume import Startup, session_choices
 from honk.tui.widgets import SystemNotice
 
 if TYPE_CHECKING:
@@ -100,7 +101,12 @@ class CommandRouter:
             ),
             ("context", "/context", "Show detected editor/git context", self.cmd_context),
             ("open", "/open path[:line]", "Open a file in the hosting editor", self.cmd_open),
-            ("load", "/load session-id", "Resume a previous agent session", self.cmd_load),
+            (
+                "load",
+                "/load [session-id]",
+                "Resume a past session in this workspace (no id: pick one)",
+                self.cmd_load,
+            ),
             ("yolo", "/yolo", "Toggle auto-approve of every tool call", self.cmd_yolo),
             (
                 "permissions",
@@ -179,10 +185,14 @@ class CommandRouter:
         await self.app.action_clear_transcript()
         sid = await self.app.session.new_session()
         self.app.apps.clear()
+        self._forget_session()
+        await self.say(f"New session {sid}")
+
+    def _forget_session(self) -> None:
+        """Drop what honk shows about the previous session (its approvals reset in session)."""
         self.app.session_title = None
         self.app.usage = None
         self.app.refresh_status()
-        await self.say(f"New session {sid}")
 
     async def cmd_clear(self, _: list[str]) -> None:
         await self.app.action_clear_transcript()
@@ -359,21 +369,95 @@ class CommandRouter:
             await self.say("No editor CLI available (not in a VS Code terminal?).", "warning")
 
     async def cmd_load(self, args: list[str]) -> None:
-        if not args:
-            await self.say("Usage: /load <session-id>", "warning")
+        if self.app.busy:
+            await self.say("Cancel the running turn first (Esc).", "warning")
             return
-        if not self.app.session.can_load_session:
-            await self.say("This agent does not support loading sessions.", "warning")
-            return
+        if args:
+            await self.resume(args[0])
+        else:
+            await self.pick_session()
+
+    # --------------------------------------------------------- resume (#33)
+    async def start(self, startup: Startup) -> None:
+        """Start the run's first session: new, resumed, or picked; then model/provider."""
+        session = self.app.session
+        target = startup.resume or None
+        if startup.continue_last:
+            target = await self._newest_session_id()
+        if target is None or not await self.resume(target):
+            await session.new_session()
+            if startup.resume == "":  # bare --resume: pick, with a usable session meanwhile
+                await self.pick_session(model=startup.model, provider=startup.provider)
+        if startup.model or startup.provider:
+            await self._apply_model(startup.model, startup.provider)
+
+    async def _newest_session_id(self) -> str | None:
+        session = self.app.session
+        if not session.can_list_sessions:
+            await self.say(
+                "This agent can't list past sessions; resume one by id: honk --resume <id>. "
+                "Started a new session.",
+                "warning",
+            )
+            return None
+        try:
+            past = await session.list_sessions(limit=1)
+        except Exception as exc:
+            await self.say(f"Couldn't list past sessions: {agent_error_text(exc)}", "error")
+            return None
+        if not past:
+            await self.say("No past session in this workspace; started a new one.")
+            return None
+        return past[0].session_id
+
+    async def resume(self, session_id: str) -> bool:
+        """Load *session_id* (history replays into the transcript). False if it didn't."""
+        session = self.app.session
+        if not session.can_load_session:
+            await self.say(
+                f"This agent can't resume sessions (no session/load); {session_id} not loaded.",
+                "warning",
+            )
+            return False
         await self.app.action_clear_transcript()
         self.app.apps.clear()  # the replay re-announces the session's apps
         try:
-            await self.app.session.load_session(args[0])
+            await session.load_session(session_id)
         except Exception as exc:
-            await self.say(f"Load failed: {exc}", "error")
+            await self.say(f"Couldn't resume {session_id}: {agent_error_text(exc)}", "error")
+            return False
+        self._forget_session()
+        on = [v for v in (session.option_value("provider"), session.option_value("model")) if v]
+        where = f" on {' · '.join(on)}" if on else ""
+        await self.say(f"Resumed session {session_id}{where}. Nothing earlier is approved.")
+        return True
+
+    async def pick_session(self, *, model: str | None = None, provider: str | None = None) -> None:
+        """Open the picker of this workspace's past sessions; Esc keeps the current one."""
+        session = self.app.session
+        if not session.can_list_sessions:
+            await self.say(
+                "This agent can't list past sessions. Usage: /load <session-id>", "warning"
+            )
             return
-        self.app.refresh_status()
-        await self.say(f"Loaded session {args[0]}")
+        try:
+            past = await session.list_sessions()
+        except Exception as exc:
+            await self.say(f"Couldn't list past sessions: {agent_error_text(exc)}", "error")
+            return
+        past = [p for p in past if p.session_id != session.session_id]
+        if not past:
+            await self.say("No past session in this workspace to resume.")
+            return
+        self.app.pick_session(session_choices(past), model=model, provider=provider)
+
+    async def _apply_model(self, model: str | None, provider: str | None) -> None:
+        if provider is not None:
+            await self.switch_provider(provider, model)
+        elif model is not None and (opt := self.app.session.option("model")) is not None:
+            await self._set_option(opt, model)
+        elif model is not None:
+            await self.say("This agent does not expose a model option over ACP.", "warning")
 
     async def cmd_yolo(self, _: list[str]) -> None:
         policy = self.app.session.client.policy
