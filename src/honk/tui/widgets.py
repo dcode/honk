@@ -4,17 +4,19 @@ from __future__ import annotations
 
 import asyncio
 import json
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any, ClassVar
 
-from rich.console import Group, RenderableType
 from rich.syntax import Syntax
 from rich.text import Text
+from textual.actions import SkipAction
 from textual.binding import Binding, BindingType
 from textual.containers import Vertical
 from textual.message import Message
 from textual.reactive import reactive
 from textual.widgets import Collapsible, Markdown, Static, TextArea
 
+from honk.tui.pastes import PasteStore
 from honk.tui.permission_detail import unified_diff
 
 if TYPE_CHECKING:
@@ -26,6 +28,8 @@ if TYPE_CHECKING:
         ToolCallProgress,
         ToolCallStart,
     )
+    from textual import events
+    from textual.widgets.text_area import Edit, EditResult, Location
 
     from honk.agent.apps import McpApp
 
@@ -132,11 +136,14 @@ class ThoughtBlock(Collapsible):
         self.title = f"💭 {first[:80]}"
 
 
-def render_diff(path: str, old: str | None, new: str) -> RenderableType:
+def render_diff(path: str, old: str | None, new: str) -> Text:
+    """A highlighted diff, as ``Text``: Textual can't select inside other renderables."""
     diff = unified_diff(path, old, new)
     if len(diff) > MAX_TOOL_TEXT:
         diff = diff[:MAX_TOOL_TEXT] + "\n… (diff truncated)\n"
-    return Syntax(diff or "(no changes)", "diff", theme="ansi_dark", word_wrap=True)
+    text = Syntax("", "diff", theme="ansi_dark").highlight(diff or "(no changes)")
+    text.rstrip()
+    return text
 
 
 def _content_text(block: Any) -> str:
@@ -218,7 +225,7 @@ class ToolCallWidget(Vertical):
         self._header.update(header)
         self.set_class(self.status == "failed", "failed")
 
-        parts: list[RenderableType] = []
+        parts: list[Text] = []
         for item in self._contents:
             match item.type:
                 case "diff":
@@ -237,7 +244,7 @@ class ToolCallWidget(Vertical):
             except TypeError:
                 preview = str(self.raw_input)
             parts.append(Text(preview[:300], style="dim italic"))
-        self._body.update(Group(*parts) if parts else "")
+        self._body.update(Text("\n").join(parts))
         self._body.display = bool(parts)
         if self.mcp_app is not None:
             self._app_line.update(
@@ -268,6 +275,9 @@ class PromptInput(TextArea):
     Enter submits; Shift+Enter, Alt+Enter or Ctrl+J insert a newline (Shift+Enter
     only where the terminal reports it distinctly). Ctrl+D on an empty prompt asks
     to quit; otherwise it deletes forward as usual.
+
+    A large paste goes in as a placeholder (:mod:`honk.tui.pastes`) that edits as a unit:
+    deleting any of it removes it all, and nothing can be typed inside it.
     """
 
     BINDINGS: ClassVar[list[BindingType]] = [
@@ -279,9 +289,19 @@ class PromptInput(TextArea):
     ]
 
     class Submitted(Message):
-        def __init__(self, value: str) -> None:
+        def __init__(self, value: str, display: str) -> None:
             super().__init__()
             self.value = value
+            """The full prompt, pastes expanded."""
+            self.display = display
+            """The prompt as typed, large pastes still placeholders."""
+
+    class TextSelected(Message):
+        """The user finished selecting *text* in the prompt with the mouse."""
+
+        def __init__(self, text: str) -> None:
+            super().__init__()
+            self.text = text
 
     class QuitRequested(Message):
         """Ctrl+D on an empty prompt."""
@@ -290,15 +310,73 @@ class PromptInput(TextArea):
         super().__init__(soft_wrap=True, show_line_numbers=False, tab_behavior="focus", **kwargs)
         self.prompt_history: list[str] = []
         self._hist_idx: int | None = None
+        self._pastes = PasteStore()
 
+    @property
+    def expanded_text(self) -> str:
+        """The text that would be sent: ``text`` with large pastes put back."""
+        return self._pastes.expand(self.text)
+
+    # ------------------------------------------------------------- copy / paste
+    async def _on_paste(self, event: events.Paste) -> None:
+        event.prevent_default()  # TextArea's handler would insert the raw text too
+        event.stop()
+        self._insert_paste(event.text)
+
+    def action_paste(self) -> None:
+        self._insert_paste(self.app.clipboard)
+
+    def _insert_paste(self, text: str) -> None:
+        self.replace(self._pastes.collapse(text), *self.selection, maintain_selection_offset=False)
+
+    def action_copy(self) -> None:
+        if not self.selected_text:
+            raise SkipAction
+        self.app.copy_to_clipboard(self._pastes.expand(self.selected_text))
+
+    def action_cut(self) -> None:
+        super().action_cut()
+        cut = self.app.clipboard
+        if (full := self._pastes.expand(cut)) != cut:
+            self.app.copy_to_clipboard(full)
+
+    def on_mouse_up(self) -> None:
+        if self.selected_text:
+            self.post_message(self.TextSelected(self._pastes.expand(self.selected_text)))
+
+    def edit(self, edit: Edit) -> EditResult:
+        """Every edit comes through here: widen it to cover whole placeholders."""
+        start, end = sorted((edit.from_location, edit.to_location))
+        if start == end:
+            new_start = new_end = self._outside_paste(start, after=True)
+        else:
+            new_start = self._outside_paste(start, after=False)
+            new_end = self._outside_paste(end, after=True)
+        if (new_start, new_end) != (start, end):
+            edit = replace(
+                edit,
+                from_location=new_start,
+                to_location=new_end,
+                maintain_selection_offset=False,
+            )
+        return super().edit(edit)
+
+    def _outside_paste(self, location: Location, *, after: bool) -> Location:
+        row, column = location
+        for start, end in self._pastes.spans(self.document.get_line(row)):
+            if start < column < end:
+                return row, end if after else start
+        return location
+
+    # ----------------------------------------------------------------- actions
     def action_submit(self) -> None:
-        value = self.text.strip()
-        if not value:
+        display = self.text.strip()
+        if not display:
             return
-        self.prompt_history.append(value)
+        self.prompt_history.append(display)
         self._hist_idx = None
         self.clear()
-        self.post_message(self.Submitted(value))
+        self.post_message(self.Submitted(self._pastes.expand(display), display))
 
     def action_newline(self) -> None:
         self.insert("\n")

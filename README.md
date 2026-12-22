@@ -62,6 +62,17 @@ workspace or on a sensitive path (`.env*`, `.envrc`, `.vscode/`, `.git/config`, 
 mention asks first: **Embed** the file, **Link only** (a `resource_link`, the file isn't
 read), or **Cancel** (the prompt goes back into the input). `--yolo` embeds without asking.
 
+**Copy:** selecting text with the mouse copies it, in the transcript, dialogs or the prompt
+(double-click selects a block). honk asks the terminal to set the clipboard (OSC 52), which works
+over SSH and in VS Code's terminal, and locally also runs `pbcopy`, `clip.exe`, `wl-copy`, `xclip`
+or `xsel`. In tmux it uses `tmux load-buffer -w` (tmux 3.2+). Over SSH the terminal must allow
+OSC 52: iTerm2 needs "Applications in terminal may access clipboard", and Apple Terminal doesn't
+support it.
+
+**Paste:** more than 2 lines (or 800 characters) shows as `[Pasted Text #1, 12 Lines]`; the agent
+gets the full text. The placeholder deletes as a unit. `@path` mentions inside a paste attach as
+if typed, and show in the context bar.
+
 Slash commands:
 `/help /new /clear /mode /model /provider /config /context /open /load /yolo /permissions /app /proxy`
 `/log /quit`.
