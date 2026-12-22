@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar
 
 from rich.text import Text
-from textual import on, work
+from textual import events, on, work
 from textual.app import App, ComposeResult, SystemCommand
 from textual.binding import Binding, BindingType
 from textual.containers import VerticalScroll
@@ -23,6 +23,7 @@ from honk.agent.options import choices as option_choices
 from honk.agent.options import find_option
 from honk.agent.prompt import Mention, PromptParts, build_prompt, parse_mentions
 from honk.agent.session import AgentSession, AgentStartError
+from honk.clipboard import copy_with_helpers, helper_routes
 from honk.ide import EditorSnapshot, collect_context, open_in_editor
 from honk.proxy.client import fetch_usage, model_notes, status_line
 from honk.tui.commands import CommandRouter
@@ -51,6 +52,7 @@ if TYPE_CHECKING:
 
     from acp.schema import AvailableCommand, PermissionOption, ToolCallUpdate
     from textual.screen import Screen
+    from textual.selection import Selection
     from textual.widget import Widget
 
     from honk.agent.apps import McpApp
@@ -127,6 +129,8 @@ class HonkApp(App[None]):
         self._tools: dict[str, ToolCallWidget] = {}
         self._spin_idx = 0
         self._last_ctrl_c = 0.0
+        self._copied_selection: dict[Widget, Selection] | None = None
+        self._clipboard_routes = helper_routes(term)
         self._shut_down = False
         self._pending_commands = 0
         self._command_lock = asyncio.Lock()
@@ -292,9 +296,9 @@ class HonkApp(App[None]):
         return parse_mentions(text, self.cwd, self.session.client.paths)
 
     @on(TextArea.Changed, "#prompt")
-    def preview_mentions(self, event: TextArea.Changed) -> None:
+    def preview_mentions(self) -> None:
         """Show what will be attached before it is sent (#14)."""
-        text = event.text_area.text
+        text = self.query_one(PromptInput).expanded_text  # pasted @mentions attach too
         mentions = self.parse_mentions(text).mentions if "@" in text else []
         if mentions != self.mention_preview:
             self.mention_preview = mentions
@@ -303,7 +307,8 @@ class HonkApp(App[None]):
     @on(PromptInput.Submitted)
     async def handle_submit(self, event: PromptInput.Submitted) -> None:
         value = event.value
-        if self.commands.handles(value):
+        # Decided on what was typed: a large paste that starts with "/" isn't a command.
+        if self.commands.handles(event.display):
             # Commands may wait on the agent (session/new can take seconds while goose
             # starts extensions). Never await that here: this handler runs on the app's
             # message queue, which also delivers keystrokes, so the UI would freeze.
@@ -317,14 +322,14 @@ class HonkApp(App[None]):
             return
         parts = self.parse_mentions(value)
         if not parts.flagged or self.yolo:
-            self.run_prompt(value, parts, embed_flagged=True)
+            self.run_prompt(value, parts, embed_flagged=True, display=event.display)
             return
 
         def _decided(choice: AttachChoice | None) -> None:
             if choice is None:
-                self.restore_draft(value)
+                self.restore_draft(event.display)
                 return
-            self.run_prompt(value, parts, embed_flagged=choice == "embed")
+            self.run_prompt(value, parts, embed_flagged=choice == "embed", display=event.display)
 
         self.bell()
         can_embed = bool(self.session.prompt_capabilities.embedded_context)
@@ -356,7 +361,10 @@ class HonkApp(App[None]):
             self._pending_commands -= 1
 
     @work(exclusive=True, group="prompt")
-    async def run_prompt(self, text: str, parts: PromptParts, *, embed_flagged: bool) -> None:
+    async def run_prompt(
+        self, text: str, parts: PromptParts, *, embed_flagged: bool, display: str
+    ) -> None:
+        """Send *text*; the transcript shows *display* (large pastes as placeholders)."""
         snapshot = self.snapshot if self.config.ide.mode != "off" else None
         blocks, parts = build_prompt(
             text,
@@ -367,7 +375,7 @@ class HonkApp(App[None]):
             parts=parts,
             embed_flagged=embed_flagged,
         )
-        await self.mount_entry(UserMessage(text))
+        await self.mount_entry(UserMessage(display))
         if ok := [m.raw for m in parts.mentions if not m.flagged]:
             await self.notice(f"📎 attached {', '.join(ok)}")
         if flagged := [m.raw for m in parts.flagged]:
@@ -518,6 +526,40 @@ class HonkApp(App[None]):
 
     def on_terminal_started(self, terminal_id: str, display: str) -> None:
         self.call_later(self.notice, f"⚡ {terminal_id}: {display}")
+
+    # ================================================================ clipboard
+    def copy_to_clipboard(self, text: str) -> None:
+        super().copy_to_clipboard(text)  # OSC 52
+        if self._clipboard_routes:
+            self.run_worker(
+                copy_with_helpers(text, self._clipboard_routes), group="clipboard", exclusive=True
+            )
+
+    @on(events.TextSelected)
+    def copy_transcript_selection(self) -> None:
+        """Copy on select. Textual sends this on every mouse-up, selection or not."""
+        selections = self.screen.selections
+        if selections is self._copied_selection:
+            return  # e.g. a scrollbar drag: don't overwrite whatever was copied since
+        self._copied_selection = selections
+        self._copy_selected(self.screen.get_selected_text())
+
+    @on(events.Click)
+    def copy_multi_click_selection(self, event: events.Click) -> None:
+        if event.chain > 1:  # double/triple click selects only after the mouse-up
+            self.copy_transcript_selection()
+
+    @on(PromptInput.TextSelected)
+    def copy_prompt_selection(self, event: PromptInput.TextSelected) -> None:
+        self._copy_selected(event.text)
+
+    def _copy_selected(self, text: str | None) -> None:
+        if not text or not text.strip():
+            return
+        self.copy_to_clipboard(text)
+        self.notify(f"Copied {len(text):,} character{'s' if len(text) != 1 else ''}", timeout=1.5)
+        if len(self.screen_stack) == 1:  # the click took focus; let a paste land in the prompt
+            self.query_one(PromptInput).focus()
 
     # ================================================================ actions
     async def action_interrupt(self) -> None:

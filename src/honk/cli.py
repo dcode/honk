@@ -17,6 +17,7 @@ from honk.config import EXAMPLE_CONFIG, Config, default_config_path, load_config
 from honk.environment import detect
 from honk.ide import collect_context
 from honk.proxy import cli as proxy_cli
+from honk.title import terminal_title
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -152,5 +153,6 @@ def main(argv: list[str] | None = None) -> int:
         provider=args.provider,
     )
     app = HonkApp(cfg, cwd, term, startup=startup)
-    app.run(inline=cfg.ui.inline)
+    with terminal_title():
+        app.run(inline=cfg.ui.inline)
     return app.return_code or 0

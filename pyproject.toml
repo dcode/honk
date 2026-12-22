@@ -1,6 +1,6 @@
 [project]
 name = "honk"
-version = "0.1.0"
+version = "0.2.0"
 description = "A cross-platform terminal UI for Goose (and other ACP agents), speaking the Agent Client Protocol."
 readme = "README.md"
 license = "MIT"
@@ -16,6 +16,7 @@ dependencies = [
     "agent-client-protocol>=1.0.0",
     "platformdirs>=4.14.5",
     "pydantic>=2.14.3",
+    "setproctitle>=1.3.8",
     "textual>=8.2.8",
 ]
 

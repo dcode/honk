@@ -5,6 +5,16 @@
 
 ## Where I left off
 
+- _2026-12-22_ — Copy on select and paste placeholders on `claude/trusting-lovelace-c6vy8f`.
+  `honk/clipboard.py` adds local and tmux helpers next to Textual's OSC 52;
+  `tui/pastes.py` holds the text behind `[Pasted Text #1, N Lines]`, and `PromptInput.edit`
+  keeps a placeholder atomic. Tool output is now `Text`, because Textual can't select inside a
+  Rich `Group`/`Syntax`. Checked end to end in local tmux with the fake agent, and
+  by hand over SSH in VS Code's terminal (Remote-SSH) and iTerm2. Apple Terminal over SSH can't
+  work (no OSC 52; workaround in the README) but works locally via `pbcopy`. Not yet tried: the
+  Windows/WSL and Linux desktop helpers.
+  Also: `honk/title.py` names the process and terminal title `🪿 honk` (new dependency
+  `setproctitle`), so VS Code tabs don't say `python`. Not yet seen in a real VS Code tab.
 - _2026-12-13_ — #33 on `feat/33-session-resume` (draft PR). `honk --continue`,
   `honk -r/--resume [id]` (bare: picker), `--model`/`--provider` on start, and a bare `/load`
   picker, all via the agent's `session/list` + `session/load`. Fixed in passing: session-scoped
@@ -270,6 +280,7 @@ flowchart TD
     `test_session.py` and `test_app.py`.
   - **Validate against real goose**: confirm the `_meta` shapes and the error format.
 - [ ] **Transcript export** (`/save` to markdown)
+- [x] **Copy/paste**: copy on select (OSC 52 + helpers), large pastes as placeholders
 - [ ] Image paste / `@image.png` as `ImageContentBlock` when the agent supports images
 
 ## Editor integration ideas (no extension required)
@@ -298,7 +309,8 @@ flowchart TD
 
 ## Known issues / caveats
 
+- A new tool call's widget stays blank until its first `tool_call_update`:
+  `ToolCallWidget._refresh` returns early in `on_mount` because `is_mounted` is still false.
 - VS Code writes editor state lazily, so the active file can lag.
 - Under VS Code Remote-SSH, open-editor detection is unavailable (state lives on the client).
-- Ctrl+C is bound to cancel/quit, so it no longer copies a TextArea selection (use the
-  terminal's own copy, or Ctrl+Shift+C in most terminals).
+- Ctrl+C is bound to cancel/quit, not copy; selecting with the mouse copies instead.
