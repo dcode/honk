@@ -13,6 +13,8 @@
   by hand over SSH in VS Code's terminal (Remote-SSH) and iTerm2. Apple Terminal over SSH can't
   work (no OSC 52; workaround in the README) but works locally via `pbcopy`. Not yet tried: the
   Windows/WSL and Linux desktop helpers.
+  Also: `honk/title.py` names the process and terminal title `🪿 honk` (new dependency
+  `setproctitle`), so VS Code tabs don't say `python`. Not yet seen in a real VS Code tab.
 - _2026-12-13_ — #33 on `feat/33-session-resume` (draft PR). `honk --continue`,
   `honk -r/--resume [id]` (bare: picker), `--model`/`--provider` on start, and a bare `/load`
   picker, all via the agent's `session/list` + `session/load`. Fixed in passing: session-scoped

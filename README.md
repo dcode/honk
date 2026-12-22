@@ -74,6 +74,9 @@ with the terminal itself, then `Cmd+C`.
 gets the full text. The placeholder deletes as a unit. `@path` mentions inside a paste attach as
 if typed, and show in the context bar.
 
+**Tab name:** honk shows as `🪿 honk` in terminal tabs. VS Code names tabs after the process, which
+on macOS is always `python`; there, set `"terminal.integrated.tabs.title": "${sequence}"`.
+
 Slash commands:
 `/help /new /clear /mode /model /provider /config /context /open /load /yolo /permissions /app /proxy`
 `/log /quit`.

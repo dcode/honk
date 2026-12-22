@@ -57,5 +57,6 @@ def test_main_runs_app(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         ran["inline"] = inline
 
     monkeypatch.setattr("honk.tui.app.HonkApp.run", fake_run)
+    monkeypatch.setattr("honk.title.setproctitle", lambda _title: None)  # pyright: ignore[reportUnknownLambdaType]
     assert cli.main(["--no-ide", "--inline", "-C", str(tmp_path)]) == 0
     assert ran == {"inline": True}
