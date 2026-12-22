@@ -1,6 +1,6 @@
 [project]
 name = "honk"
-version = "0.1.0"
+version = "0.2.0"
 description = "A cross-platform terminal UI for Goose (and other ACP agents), speaking the Agent Client Protocol."
 readme = "README.md"
 license = "MIT"
