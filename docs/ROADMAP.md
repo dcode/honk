@@ -10,8 +10,9 @@
   `tui/pastes.py` holds the text behind `[Pasted Text #1, N Lines]`, and `PromptInput.edit`
   keeps a placeholder atomic. Tool output is now `Text`, because Textual can't select inside a
   Rich `Group`/`Syntax`. Checked end to end in local tmux with the fake agent, and
-  by hand in VS Code's terminal over Remote-SSH. Not yet tried: other terminals over SSH, and
-  the local macOS and Windows/WSL helpers.
+  by hand over SSH in VS Code's terminal (Remote-SSH) and iTerm2. Apple Terminal over SSH can't
+  work (no OSC 52; workaround in the README). Not yet tried: the local macOS and Windows/WSL
+  helpers.
 - _2026-12-13_ — #33 on `feat/33-session-resume` (draft PR). `honk --continue`,
   `honk -r/--resume [id]` (bare: picker), `--model`/`--provider` on start, and a bare `/load`
   picker, all via the agent's `session/list` + `session/load`. Fixed in passing: session-scoped

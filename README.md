@@ -67,7 +67,8 @@ read), or **Cancel** (the prompt goes back into the input). `--yolo` embeds with
 over SSH and in VS Code's terminal, and locally also runs `pbcopy`, `clip.exe`, `wl-copy`, `xclip`
 or `xsel`. In tmux it uses `tmux load-buffer -w` (tmux 3.2+). Over SSH the terminal must allow
 OSC 52: iTerm2 needs "Applications in terminal may access clipboard", and Apple Terminal doesn't
-support it.
+support it: there, hold `Fn` while dragging (or turn off View → Allow Mouse Reporting) to select
+with the terminal itself, then `Cmd+C`.
 
 **Paste:** more than 2 lines (or 800 characters) shows as `[Pasted Text #1, 12 Lines]`; the agent
 gets the full text. The placeholder deletes as a unit. `@path` mentions inside a paste attach as
