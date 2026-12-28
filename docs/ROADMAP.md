@@ -11,6 +11,7 @@
   installs got 1.2.0 while CI stayed green on 1.0.0. The read is gone: `ctx used/size` comes
   from `usage_update` alone (Goose 1.61.1 sends the same number there). The lock is now on
   1.2.0, and tool calls render its new `session` content, which would also have crashed.
+  Version bumped to 0.2.1; not tagged yet.
   Not done: an upper bound on the SDK, or a CI job on the newest dependencies, to catch the
   next one before users do.
 - _2026-12-22_ — Copy on select and paste placeholders on `claude/trusting-lovelace-c6vy8f`.
