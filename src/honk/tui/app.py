@@ -391,8 +391,6 @@ class HonkApp(App[None]):
         else:
             if resp.stop_reason != "end_turn":
                 await self.notice(f"⏹ stopped: {resp.stop_reason}", "warning")
-            if resp.usage:
-                self.usage = (resp.usage.total_tokens, self.usage[1] if self.usage else 0)
         finally:
             await self._end_message()  # finish rendering before reporting the turn done
             self.busy = False

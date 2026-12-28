@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
+from acp.schema import ToolCallContentSession, ToolCallProgress, ToolCallStart
 from rich.console import Console
 from textual import events
 from textual.widgets import Button, Static
@@ -101,6 +102,20 @@ async def test_boot_and_echo(config: Config, workspace: Path) -> None:
         assert app.usage == (1500, 200000)
         assert "ctx 2k/200k" in str(app.query_one("#status-bar", Static).render())
         assert [c.name for c in app.available_commands] == ["compact"]
+
+
+async def test_tool_call_with_session_content(config: Config, workspace: Path) -> None:
+    """A session reference (ACP SDK 1.2) has no ``content``, unlike the other text-like items."""
+    app = make_app(config, workspace)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await wait_for(pilot, lambda: app.ready)
+        child = ToolCallContentSession(session_id="child-1")
+        tool = ToolCallWidget(
+            ToolCallStart(tool_call_id="t", title="delegate", content=[child]),
+        )
+        await app.mount_entry(tool)
+        tool.apply(ToolCallProgress(tool_call_id="t", status="completed"))
+        assert "[session child-1]" in plain(tool.query_one(".tool-body", Static).content)
 
 
 async def test_tool_call_and_plan(config: Config, workspace: Path) -> None:
