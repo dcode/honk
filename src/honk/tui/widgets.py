@@ -25,6 +25,7 @@ if TYPE_CHECKING:
         FileEditToolCallContent,
         PlanEntry,
         TerminalToolCallContent,
+        ToolCallContentSession,
         ToolCallProgress,
         ToolCallStart,
     )
@@ -33,7 +34,12 @@ if TYPE_CHECKING:
 
     from honk.agent.apps import McpApp
 
-    type ToolContent = ContentToolCallContent | FileEditToolCallContent | TerminalToolCallContent
+    type ToolContent = (
+        ContentToolCallContent
+        | FileEditToolCallContent
+        | TerminalToolCallContent
+        | ToolCallContentSession
+    )
 
 STATUS_ICON = {
     "pending": ("○", "dim"),
@@ -233,7 +239,9 @@ class ToolCallWidget(Vertical):
                 case "terminal":
                     self.terminal_ids.append(item.terminal_id)
                     parts.append(Text(f"[terminal {item.terminal_id}]", style="dim"))
-                case _:
+                case "session":
+                    parts.append(Text(f"[session {item.session_id}]", style="dim"))
+                case "content":  # no catch-all, so pyright reports types a new SDK adds
                     text = _content_text(item.content)
                     if len(text) > MAX_TOOL_TEXT:
                         text = text[:MAX_TOOL_TEXT] + "\n… (truncated)"

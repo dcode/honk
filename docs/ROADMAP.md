@@ -5,6 +5,14 @@
 
 ## Where I left off
 
+- _2026-12-28_ — Fixed the crash at the end of every turn with ACP SDK 1.2.0 (released
+  2026-12-27) on `claude/brave-archimedes-afflv3`. It dropped the unstable
+  `PromptResponse.usage`, which `run_prompt` read. `uv tool install` ignores `uv.lock`, so
+  installs got 1.2.0 while CI stayed green on 1.0.0. The read is gone: `ctx used/size` comes
+  from `usage_update` alone (Goose 1.61.1 sends the same number there). The lock is now on
+  1.2.0, and tool calls render its new `session` content, which would also have crashed.
+  Not done: an upper bound on the SDK, or a CI job on the newest dependencies, to catch the
+  next one before users do.
 - _2026-12-22_ — Copy on select and paste placeholders on `claude/trusting-lovelace-c6vy8f`.
   `honk/clipboard.py` adds local and tmux helpers next to Textual's OSC 52;
   `tui/pastes.py` holds the text behind `[Pasted Text #1, N Lines]`, and `PromptInput.edit`
@@ -309,6 +317,8 @@ flowchart TD
 
 ## Known issues / caveats
 
+- Pyright can't see a field the ACP SDK removed: its models define `__getattr__ -> Any`, so the
+  read type-checks and fails at runtime. Only tests catch it, and only on the locked version.
 - A new tool call's widget stays blank until its first `tool_call_update`:
   `ToolCallWidget._refresh` returns early in `on_mount` because `is_mounted` is still false.
 - VS Code writes editor state lazily, so the active file can lag.
