@@ -11,9 +11,11 @@
   installs got 1.2.0 while CI stayed green on 1.0.0. The read is gone: `ctx used/size` comes
   from `usage_update` alone (Goose 1.61.1 sends the same number there). The lock is now on
   1.2.0, and tool calls render its new `session` content, which would also have crashed.
-  Version bumped to 0.2.1; not tagged yet.
-  Not done: an upper bound on the SDK, or a CI job on the newest dependencies, to catch the
-  next one before users do.
+  Version bumped to 0.2.1; not tagged yet. Confirmed by hand that it fixes the crash.
+  To catch the next one before users do, `.github/workflows/latest-deps.yml` on
+  `claude/ci-latest-deps` runs the tests and pyright daily against the newest runtime
+  dependencies, as `uv tool install` would pick them. If it goes red, a dependency changed,
+  not honk: the upgrade step's log lists what moved.
 - _2026-12-22_ — Copy on select and paste placeholders on `claude/trusting-lovelace-c6vy8f`.
   `honk/clipboard.py` adds local and tmux helpers next to Textual's OSC 52;
   `tui/pastes.py` holds the text behind `[Pasted Text #1, N Lines]`, and `PromptInput.edit`
@@ -319,7 +321,8 @@ flowchart TD
 ## Known issues / caveats
 
 - Pyright can't see a field the ACP SDK removed: its models define `__getattr__ -> Any`, so the
-  read type-checks and fails at runtime. Only tests catch it, and only on the locked version.
+  read type-checks and fails at runtime. Only tests catch it: CI's on the locked version, the
+  daily `latest-deps` job's on the newest.
 - A new tool call's widget stays blank until its first `tool_call_update`:
   `ToolCallWidget._refresh` returns early in `on_mount` because `is_mounted` is still false.
 - VS Code writes editor state lazily, so the active file can lag.

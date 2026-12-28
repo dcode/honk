@@ -1,0 +1,31 @@
+name: latest-deps
+
+# `uv tool install` ignores uv.lock, so users get the newest releases our requirements allow.
+# Those change without a commit here, hence the daily run. Dev tools stay on the lock.
+on:
+  schedule:
+    - cron: "17 11 * * *"
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/latest-deps.yml
+      - pyproject.toml
+      - uv.lock
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.14"
+      - run: uv sync --locked
+      - name: Upgrade the runtime dependencies past the lock
+        run: uv pip install --upgrade -e .
+      - run: uv run --no-sync pytest
+      - run: uv run --no-sync pyright
+        if: ${{ !cancelled() }}
