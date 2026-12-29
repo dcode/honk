@@ -6,16 +6,16 @@
 ## Where I left off
 
 - _2026-12-28_ — Fixed the crash at the end of every turn with ACP SDK 1.2.0 (released
-  2026-12-27) on `claude/brave-archimedes-afflv3`. It dropped the unstable
+  2026-12-27) in dcode/honk#49, tagged `v0.2.1`. The SDK dropped the unstable
   `PromptResponse.usage`, which `run_prompt` read. `uv tool install` ignores `uv.lock`, so
   installs got 1.2.0 while CI stayed green on 1.0.0. The read is gone: `ctx used/size` comes
   from `usage_update` alone (Goose 1.61.1 sends the same number there). The lock is now on
   1.2.0, and tool calls render its new `session` content, which would also have crashed.
-  Version bumped to 0.2.1; not tagged yet. Confirmed by hand that it fixes the crash.
-  To catch the next one before users do, `.github/workflows/latest-deps.yml` on
-  `claude/ci-latest-deps` runs the tests and pyright daily against the newest runtime
-  dependencies, as `uv tool install` would pick them. If it goes red, a dependency changed,
-  not honk: the upgrade step's log lists what moved.
+  Confirmed by hand that it fixes the crash.
+  To catch the next one before users do, `.github/workflows/latest-deps.yml` (dcode/honk#50)
+  runs the tests and pyright daily against the newest runtime dependencies, as
+  `uv tool install` would pick them. If it goes red, a dependency changed, not honk: the
+  upgrade step's log lists what moved.
 - _2026-12-22_ — Copy on select and paste placeholders on `claude/trusting-lovelace-c6vy8f`.
   `honk/clipboard.py` adds local and tmux helpers next to Textual's OSC 52;
   `tui/pastes.py` holds the text behind `[Pasted Text #1, N Lines]`, and `PromptInput.edit`
