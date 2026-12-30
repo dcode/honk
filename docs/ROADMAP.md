@@ -5,6 +5,14 @@
 
 ## Where I left off
 
+- _2026-12-30_ — Fixed the crash on the first click after VS Code reconnects its window (VPN
+  drop, laptop sleep), on `claude/gifted-hamilton-l40bnk`. VS Code restores the screen without
+  the SGR mouse encoding, so clicks past column 95 arrive as bytes that aren't UTF-8 and
+  Textual's input thread died. `tui/terminal_input.py` now tolerates them and asks for SGR
+  again; see "The terminal can forget honk's mouse mode" in ARCHITECTURE.md, including when it
+  can be removed. Reproduced and tested on a real PTY, and against VS Code's xterm.js serializer.
+  Not yet tried: a real VS Code reconnect, and Windows (which reads input differently and isn't
+  covered).
 - _2026-12-28_ — Fixed the crash at the end of every turn with ACP SDK 1.2.0 (released
   2026-12-27) in dcode/honk#49, tagged `v0.2.1`. The SDK dropped the unstable
   `PromptResponse.usage`, which `run_prompt` read. `uv tool install` ignores `uv.lock`, so
@@ -325,6 +333,8 @@ flowchart TD
   daily `latest-deps` job's on the newest.
 - A new tool call's widget stays blank until its first `tool_call_update`:
   `ToolCallWidget._refresh` returns early in `on_mount` because `is_mounted` is still false.
+- After a VS Code reconnect, a click made before any mouse movement can be ignored: that report
+  only triggers the repair.
 - VS Code writes editor state lazily, so the active file can lag.
 - Under VS Code Remote-SSH, open-editor detection is unavailable (state lives on the client).
 - Ctrl+C is bound to cancel/quit, not copy; selecting with the mouse copies instead.

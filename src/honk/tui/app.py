@@ -37,6 +37,7 @@ from honk.tui.screens import (
     QuitDecision,
     QuitScreen,
 )
+from honk.tui.terminal_input import SGR_MOUSE
 from honk.tui.widgets import (
     AgentMessage,
     PlanWidget,
@@ -558,6 +559,16 @@ class HonkApp(App[None]):
         self.notify(f"Copied {len(text):,} character{'s' if len(text) != 1 else ''}", timeout=1.5)
         if len(self.screen_stack) == 1:  # the click took focus; let a paste land in the prompt
             self.query_one(PromptInput).focus()
+
+    # ================================================================ terminal
+    def legacy_mouse_seen(self) -> None:
+        """The terminal forgot the mouse encoding; called on Textual's input thread."""
+        self.call_later(self._request_sgr_mouse)
+
+    def _request_sgr_mouse(self) -> None:
+        if self._driver is not None:
+            self._driver.write(SGR_MOUSE)
+            self._driver.flush()
 
     # ================================================================ actions
     async def action_interrupt(self) -> None:
