@@ -8,6 +8,11 @@ those bytes aren't valid UTF-8, and Textual's strict decoder takes the app down 
 (Textualize/textual#6456).
 """
 
+# TODO(dcode): Remove this module, its use in cli.py and HonkApp.legacy_mouse_seen once both are
+# fixed: Textual's release is our minimum version, and VS Code ships the xterm.js fix.
+# https://github.com/Textualize/textual/issues/6456
+# https://github.com/xtermjs/xterm.js/issues/6333
+
 from __future__ import annotations
 
 import codecs
