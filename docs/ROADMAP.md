@@ -5,14 +5,13 @@
 
 ## Where I left off
 
-- _2026-12-30_ — Fixed the crash on the first click after VS Code reconnects its window (VPN
-  drop, laptop sleep), on `claude/gifted-hamilton-l40bnk`. VS Code restores the screen without
+- _2026-12-30_ — Fixed the crash on mouse input after VS Code reconnects its window (VPN drop,
+  laptop sleep) in dcode/honk#53; version 0.2.2, not tagged yet. VS Code restores the screen without
   the SGR mouse encoding, so clicks past column 95 arrive as bytes that aren't UTF-8 and
   Textual's input thread died. `tui/terminal_input.py` now tolerates them and asks for SGR
   again; see "The terminal can forget honk's mouse mode" in ARCHITECTURE.md, including when it
-  can be removed. Reproduced and tested on a real PTY, and against VS Code's xterm.js serializer.
-  Not yet tried: a real VS Code reconnect, and Windows (which reads input differently and isn't
-  covered).
+  can be removed. Tested on a real PTY and against VS Code's xterm.js serializer, and confirmed by
+  hand with a real VS Code reconnect on macOS. Windows reads input differently and isn't covered.
 - _2026-12-28_ — Fixed the crash at the end of every turn with ACP SDK 1.2.0 (released
   2026-12-27) in dcode/honk#49, tagged `v0.2.1`. The SDK dropped the unstable
   `PromptResponse.usage`, which `run_prompt` read. `uv tool install` ignores `uv.lock`, so
