@@ -142,6 +142,7 @@ def main(argv: list[str] | None = None) -> int:
 
     from honk.tui import HonkApp  # noqa: PLC0415 - keep `doctor` fast
     from honk.tui.resume import Startup  # noqa: PLC0415
+    from honk.tui.terminal_input import tolerant_input  # noqa: PLC0415
 
     term = detect(editor_cli_override=cfg.ide.cli)
     if cfg.ide.mode == "off":
@@ -153,6 +154,6 @@ def main(argv: list[str] | None = None) -> int:
         provider=args.provider,
     )
     app = HonkApp(cfg, cwd, term, startup=startup)
-    with terminal_title():
+    with terminal_title(), tolerant_input(app.legacy_mouse_seen):
         app.run(inline=cfg.ui.inline)
     return app.return_code or 0

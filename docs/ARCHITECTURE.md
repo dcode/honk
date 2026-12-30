@@ -45,6 +45,15 @@ config.py:      pydantic models loaded from TOML
   most every 50 ms, and the transcript uses
   `anchor()` instead of a `scroll_end()` per chunk. The update consumer also yields to the
   event loop every ~12 ms during a burst so input and repaints keep running.
+- **The terminal can forget honk's mouse mode** (`tui/terminal_input.py`). When VS Code
+  reconnects a window it restores mouse tracking but not the SGR encoding (`?1006`), so reports
+  arrive as `ESC [ M` plus three raw bytes, which aren't UTF-8 from column 96 on. Textual 8.2.8
+  decodes input strictly and crashed. `tolerant_input()` swaps the decoder that both POSIX
+  drivers look up for `InputDecoder`, which lets Textual's parser drop those reports, and honk
+  re-sends `?1006h` for each one, so the mouse works again after the first movement. It patches a
+  module name because Textual has no hook there; if that name goes away it does nothing. It can go
+  once Textualize/textual#6456 is fixed *and* VS Code ships a fix for xtermjs/xterm.js#6333 (the
+  first alone stops the crash but leaves the mouse dead).
 - **Client RPCs are an authorization boundary** (ADR-0001). Each `fs/*` / `terminal/*`
   handler checks, in order: `[client]` capability (`method_not_found`), the **Active-Turn
   gate** (no read/write/terminal-create outside a Turn), the workspace path rules, the
@@ -328,5 +337,7 @@ goose (honk / Obsidian) ──HTTP──► proxy/server.py ──HTTPS (CONNECT
 `tests/fake_agent.py` is a scripted ACP agent built on the SDK's agent side. Session tests
 spawn it as a real subprocess; UI tests drive `HonkApp` through Textual's `run_test()` pilot
 against the same agent, so the full stack (JSON-RPC, subprocess, widgets) is exercised.
+`run_test()` bypasses Textual's terminal driver, so `tests/test_terminal_input.py` runs the real
+`honk` on a PTY instead and writes raw bytes to it (POSIX only).
 Proxy tests run the real server against a scripted fake gateway on loopback
 (`tests/test_proxy_server.py`); limiter tests use a fake clock, so nothing actually waits.
