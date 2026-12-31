@@ -6,7 +6,7 @@
 ## Where I left off
 
 - _2026-12-30_ — Fixed the crash on mouse input after VS Code reconnects its window (VPN drop,
-  laptop sleep) in dcode/honk#53; version 0.2.2, not tagged yet. VS Code restores the screen without
+  laptop sleep) in dcode/honk#53, tagged `v0.2.2`. VS Code restores the screen without
   the SGR mouse encoding, so clicks past column 95 arrive as bytes that aren't UTF-8 and
   Textual's input thread died. `tui/terminal_input.py` now tolerates them and asks for SGR
   again; see "The terminal can forget honk's mouse mode" in ARCHITECTURE.md, including when it
