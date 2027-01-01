@@ -126,6 +126,12 @@ def parse_ratelimit_headers(
     return out
 
 
+def fmt_wait(seconds: float) -> str:
+    """``3h 20m`` / ``45m``, rounded up to a whole minute."""
+    hours, minutes = divmod(math.ceil(seconds / 60), 60)
+    return f"{hours}h {minutes}m" if hours else f"{minutes}m"
+
+
 class LimitError(Exception):
     def __init__(self, dimension: str, retry_after: float, message: str) -> None:
         super().__init__(message)
@@ -218,6 +224,8 @@ class Limiter:
         self.in_flight = 0
         self._slots = asyncio.Condition()
         self.credit_blocked_until = 0.0
+        self.credit_reset_known = False
+        """Whether the gateway gave that time, rather than it being our guess (#52)."""
         if ledger is not None:
             for ts, credits in ledger.window(clock()):
                 self.credit_window.add(ts, credits)
@@ -292,10 +300,10 @@ class Limiter:
         if credits <= 0:
             return  # zero-weight models don't draw on the daily budget
         if self.credit_blocked_until > now:
+            wait = self.credit_blocked_until - now
+            resets = f"; resets in {fmt_wait(wait)}" if self.credit_reset_known else ""
             raise DailyLimitError(
-                "daily_credits",
-                self.credit_blocked_until - now,
-                "the 24-hour credit allowance is used up",
+                "daily_credits", wait, f"the 24-hour credit allowance is used up{resets}"
             )
         wait = self._gateway_wait("daily_credits", now, credits)
         budget = self.budget("daily_credits")
@@ -305,7 +313,8 @@ class Limiter:
             raise DailyLimitError(
                 "daily_credits",
                 wait,
-                f"this request (~{credits} credits) would exceed the 24-hour credit allowance",
+                f"this request (~{credits} credits) would exceed the 24-hour credit allowance; "
+                f"retry in {fmt_wait(wait)}",
             )
 
     async def _acquire_slot(self, timeout: float) -> None:
@@ -386,9 +395,15 @@ class Limiter:
             if "reset" in values:
                 reading.reset_at = now + values["reset"]
 
-    def block_credits(self, retry_after: float) -> None:
-        """The gateway said the daily credits are exhausted: fail fast until reset."""
-        self.credit_blocked_until = max(self.credit_blocked_until, self.clock() + retry_after)
+    def block_credits(self, retry_after: float | None) -> None:
+        """The gateway said the daily credits are exhausted: fail fast until reset.
+
+        If it didn't say when that is, try it again in an hour.
+        """
+        until = self.clock() + (3600 if retry_after is None else retry_after)
+        if until > self.credit_blocked_until:
+            self.credit_blocked_until = until
+            self.credit_reset_known = retry_after is not None
 
     # ---------------------------------------------------------------- reporting
     def snapshot(self) -> dict[str, object]:

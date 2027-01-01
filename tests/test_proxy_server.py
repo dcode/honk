@@ -218,6 +218,8 @@ async def test_daily_limit_is_a_gateway_style_429(rig: Rig) -> None:
     error = json.loads(body)["error"]
     assert error["type"] == "credit_limit_exceeded"
     assert error["retry_after_seconds"] >= 1
+    assert error["message"].endswith("would exceed the 24-hour credit allowance; retry in 24h 0m")
+    assert "retry-after" not in headers
     assert headers["x-ratelimit-limit-credits-day"] == "100"
     assert headers["x-honk-proxy"] == "limited"
     assert rig.gateway.posts() == []  # never sent
@@ -241,8 +243,9 @@ async def test_burst_429_passed_on_after_retries(rig: Rig) -> None:
     rig.proxy.config = rig.proxy.config.model_copy(update={"burst_retries": 1})
     busy = js({"error": {"type": "rate_limit_exceeded"}})
     rig.gateway.script += [Reply(429, [("Retry-After", "1")], busy)] * 2
-    status, _, body = await rig.call("/v1/chat/completions", {"model": "big"})
+    status, headers, body = await rig.call("/v1/chat/completions", {"model": "big"})
     assert (status, body) == (429, busy)
+    assert headers["retry-after"] == "1"  # worth waiting for, unlike credits
     assert credits_used(rig) == 0  # refused attempts are refunded
 
 
@@ -258,6 +261,37 @@ async def test_credit_429_from_gateway_blocks_further_requests(rig: Rig) -> None
     assert len(rig.gateway.posts()) == 1
     status, _, _ = await rig.call("/v1/chat/completions", {"model": "free"})
     assert status != 429 or rig.gateway.script == []  # free models aren't blocked
+
+
+async def test_credit_429s_carry_no_retry_after(rig: Rig) -> None:
+    """#52: goose sleeps for a 429's Retry-After (up to an hour, three times) before failing."""
+    spent = js({"error": {"type": "credit_quota_exhausted", "message": "Daily credits used up"}})
+    rig.gateway.script.append(
+        Reply(429, [("Retry-After", "12000"), ("X-RateLimit-Remaining-Credits-Day", "0")], spent)
+    )
+    status, headers, body = await rig.call("/v1/chat/completions", {"model": "big"})
+    assert (status, body) == (429, spent)  # the gateway's own, otherwise untouched
+    assert headers["x-ratelimit-remaining-credits-day"] == "0"
+    assert "retry-after" not in headers
+
+    status, headers, body = await rig.call("/v1/chat/completions", {"model": "big"})
+    assert (status, headers["x-honk-proxy"]) == (429, "limited")  # now refused by the proxy
+    assert "retry-after" not in headers
+    assert json.loads(body)["error"]["message"] == (
+        "honk proxy: the 24-hour credit allowance is used up; resets in 3h 20m"
+    )
+
+
+async def test_a_guessed_credit_reset_isnt_stated_as_fact(rig: Rig) -> None:
+    """Without a hint from the gateway the proxy blocks for an hour, but doesn't know (#52)."""
+    spent = js({"error": {"message": "Daily credit limit exceeded. Quota resets in 3h 20m."}})
+    rig.gateway.script.append(Reply(429, [], spent))
+    await rig.call("/v1/chat/completions", {"model": "big"})
+    _, _, body = await rig.call("/v1/chat/completions", {"model": "big"})
+    assert json.loads(body)["error"]["message"] == (
+        "honk proxy: the 24-hour credit allowance is used up"
+    )
+    assert len(rig.gateway.posts()) == 1
 
 
 # --------------------------------------------------------------- passthrough
@@ -353,6 +387,20 @@ def test_limit_error_response_shape() -> None:
         ([("X-RateLimit-Remaining-Credits-Day", "0")], b"{}", (True, None)),
         ([], js({"error": {"code": "credit_limit_exceeded", "retry_after_seconds": 9}}), (True, 9)),
         ([("Retry-After", "soon")], js({"error": "x"}), (False, None)),
+        # The gateway's wording in #52, in case its type doesn't say "credit".
+        (
+            [("Retry-After", "12000")],
+            js(
+                {
+                    "error": {
+                        "type": "rate_limit_error",
+                        "message": "Daily credit limit exceeded: 5000000/5000000 credits used. "
+                        "Quota resets in 3h 20m.",
+                    }
+                }
+            ),
+            (True, 12000.0),
+        ),
     ],
 )
 def test_upstream_429_classification(

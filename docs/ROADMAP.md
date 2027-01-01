@@ -5,6 +5,18 @@
 
 ## Where I left off
 
+- _2027-01-01_ — #52 on `claude/gifted-hamilton-l40bnk`: running out of daily credits is now an
+  error instead of an endless spinner. Goose sleeps for a 429's `Retry-After` (capped at 1 h, three
+  times) and only says so in its log. Two fixes: the proxy no longer sends `Retry-After` on credit
+  429s (ADR-0003, amended), and without the proxy honk follows goose's log
+  (`agent/goose_log.py`) and cancels the Turn when goose would wait more than 2 minutes.
+  The proxy also recognises the gateway's "Daily credit limit exceeded" by its message.
+  Checked with the real goose 1.61.1 binary against a fake gateway: error after 1 s directly and
+  7 s through the proxy, where v0.2.2 kept waiting. **After upgrading, restart a running
+  `honk proxy serve`** (or its launchd agent). Not yet tried against the real gateway.
+  Not done: goose still waits silently, without the proxy, when honk can't read its log: in a
+  container, on another host, or with `RUST_LOG=warn` or less. A "no response for N minutes" hint
+  in the spinner would cover those.
 - _2026-12-30_ — Fixed the crash on mouse input after VS Code reconnects its window (VPN drop,
   laptop sleep) in dcode/honk#53, tagged `v0.2.2`. VS Code restores the screen without
   the SGR mouse encoding, so clicks past column 95 arrive as bytes that aren't UTF-8 and
@@ -92,8 +104,9 @@
   2. Streamed responses carry `usage` (otherwise usage is estimated: see "(estimated)" in
      `honk proxy serve -v`).
   3. Real 429 bodies classify correctly: credit 429s fail fast, concurrency 429s retry.
-  4. Goose actually honours `OPENAI_HOST` for the configured provider. If it uses another
-     provider, set `agent_host_env`.
+     (The credit message in #52 does; its `type`/`code` are still unknown.)
+  4. Goose actually honours `OPENAI_HOST` for the configured provider (1.61.1 does for
+     `openai`). If it uses another provider, set `agent_host_env`.
 
 - _2026-11-30_ — Security chain (#8, #6, #10, #11) merged. #25: `Ctrl+O`/palette model picker
   that keeps the typed prompt, Shift+Enter newline, Ctrl+D quit with "Don't ask again"

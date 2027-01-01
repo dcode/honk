@@ -16,10 +16,11 @@ FAKE_AGENT = Path(__file__).parent / "fake_agent.py"
 
 @pytest.fixture(autouse=True)
 def _isolate(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Keep config/log dirs out of the real home directory."""
+    """Keep config/log dirs, goose's included, out of the real home directory."""
     home = tmp_path_factory.mktemp("home")
     monkeypatch.setenv("HONK_CONFIG", str(home / "config.toml"))
     monkeypatch.setenv("HONK_STATE_DIR", str(home / "state"))
+    monkeypatch.setenv("GOOSE_PATH_ROOT", str(home / "goose"))
     monkeypatch.setattr("honk.config.log_dir", lambda: home / "logs")
     monkeypatch.setattr("honk.agent.session.log_dir", lambda: home / "logs")
 

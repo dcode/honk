@@ -17,6 +17,7 @@ from honk.agent.session import (
     AgentStartError,
     OptionUnavailableError,
     ProviderSwitch,
+    ProviderWaitError,
     agent_error_text,
     resolve_command,
 )
@@ -94,6 +95,51 @@ async def test_cancel(session: AgentSession) -> None:
 async def test_error(session: AgentSession) -> None:
     with pytest.raises(RequestError):
         await session.prompt(t("fail"))
+
+
+async def test_goose_waiting_out_a_spent_quota_ends_the_turn(session: AgentSession) -> None:
+    """#52: goose says nothing over ACP while it sleeps on a 429, only in its own log."""
+    async with asyncio.timeout(20):
+        with pytest.raises(ProviderWaitError) as err:
+            await session.prompt(t("backoff 3600s"))
+    assert err.value.wait.seconds == 3600
+    assert err.value.wait.details == (
+        "Daily credit limit exceeded: 5000000/5000000 credits used. Quota resets in 3h 20m. "
+        'Need a "higher" limit?'
+    )
+    resp = await session.prompt(t("echo the session goes on"))
+    assert resp.stop_reason == "end_turn"
+
+
+@pytest.mark.parametrize(
+    "prompt",
+    [
+        pytest.param("backoff 60s 1", id="a per-minute limit"),
+        pytest.param("backoff 500ms 1", id="under a second"),
+        pytest.param("backoff 3600s 1 another-session", id="another goose's session"),
+    ],
+)
+async def test_waits_that_dont_end_the_turn(
+    session: AgentSession,
+    events: RecordingEvents,
+    monkeypatch: pytest.MonkeyPatch,
+    prompt: str,
+) -> None:
+    monkeypatch.setattr("honk.agent.goose_log.POLL_SECONDS", 0.05)
+    resp = await session.prompt(t(prompt))
+    assert resp.stop_reason == "end_turn"
+    assert events.text() == "recovered"
+
+
+async def test_a_wait_logged_before_the_turn_doesnt_end_it(
+    session: AgentSession, events: RecordingEvents, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("honk.agent.goose_log.POLL_SECONDS", 0.05)
+    with pytest.raises(ProviderWaitError):
+        await session.prompt(t("backoff 3600s"))
+    resp = await session.prompt(t("backoff 1s 1"))
+    assert resp.stop_reason == "end_turn"
+    assert events.text() == "recovered"
 
 
 async def test_modes_and_config(session: AgentSession) -> None:

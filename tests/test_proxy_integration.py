@@ -117,7 +117,7 @@ def test_status(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[s
     err = capsys.readouterr().err
     assert "credits/24h" in err
     assert "free · no tools" in err
-    assert "10 min left" in err
+    assert "10m left" in err
 
 
 def test_serve(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:

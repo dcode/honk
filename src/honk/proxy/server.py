@@ -23,7 +23,7 @@ from urllib.parse import SplitResult, urlsplit
 
 from honk.proxy import http
 from honk.proxy.http import ClientResponse, Headers, HttpError, Request, ResponseHead, header
-from honk.proxy.limiter import Limiter, LimitError, Ticket
+from honk.proxy.limiter import DailyLimitError, Limiter, LimitError, Ticket
 from honk.proxy.models import ModelCatalog, credits_for
 from honk.proxy.usage import RequestInfo, UsageTracker, inspect_request
 
@@ -63,17 +63,21 @@ def ssl_context(ca_file: os.PathLike[str] | str | None) -> ssl.SSLContext:
 def limit_error_response(
     err: LimitError, limit: int | None
 ) -> tuple[dict[str, object], list[tuple[str, str]]]:
-    """A 429 in the gateway's own format, so clients handle ours and theirs alike."""
+    """A 429 in the gateway's own format, so clients handle ours and theirs alike.
+
+    Only a burst limit gets a ``Retry-After``: see :func:`without_retry_after`.
+    """
     kind = ERROR_TYPES.get(err.dimension, "rate_limit_exceeded")
     suffix = HEADER_DIMENSIONS.get(err.dimension, err.dimension)
     headers = [
-        ("Retry-After", str(err.retry_after)),
         (f"X-RateLimit-Remaining-{suffix}", "0"),
         (f"X-RateLimit-Reset-{suffix}", str(err.retry_after)),
         ("X-Honk-Proxy", "limited"),
     ]
     if limit is not None:
         headers.append((f"X-RateLimit-Limit-{suffix}", str(limit)))
+    if not isinstance(err, DailyLimitError):
+        headers.append(("Retry-After", str(err.retry_after)))
     body: dict[str, object] = {
         "error": {
             "type": kind,
@@ -85,16 +89,28 @@ def limit_error_response(
     return body, headers
 
 
+def without_retry_after(headers: Headers) -> Headers:
+    """*headers* for a credit 429, which must not invite the client to wait (#52).
+
+    Goose sleeps for a 429's ``Retry-After``, capped at an hour, before each of three
+    retries, so a turn would hang for hours. Without the header it backs off for a few
+    seconds and then reports the error. Its retries are refused by this proxy, whose message
+    gives the reset time if the gateway's 429 did.
+    """
+    return [(k, v) for k, v in headers if k.lower() != "retry-after"]
+
+
 def upstream_429(head: ResponseHead, body: bytes) -> tuple[bool, float | None]:
     """``(is_credit_exhaustion, retry_after)`` for a 429 from the gateway."""
     retry: float | None = None
-    kind = ""
+    kind = message = ""
     with contextlib.suppress(ValueError):
         data = json.loads(body)
         error = cast("dict[str, Any]", data).get("error") if isinstance(data, dict) else None
         if isinstance(error, dict):
             err = cast("dict[str, Any]", error)
             kind = f"{err.get('type', '')} {err.get('code', '')}".lower()
+            message = str(err.get("message", "")).lower()
             value = err.get("retry_after_seconds")
             if isinstance(value, int | float) and not isinstance(value, bool):
                 retry = float(value)
@@ -102,7 +118,7 @@ def upstream_429(head: ResponseHead, body: bytes) -> tuple[bool, float | None]:
         with contextlib.suppress(ValueError):
             retry = float(value)
     remaining = header(head.headers, "x-ratelimit-remaining-credits-day")
-    credit = "credit" in kind or remaining == "0"
+    credit = "credit" in kind or "credit limit exceeded" in message or remaining == "0"
     return credit, retry
 
 
@@ -347,7 +363,7 @@ class ProxyServer:
             credit, retry = upstream_429(head, body)
             wait = 1.0 if retry is None else retry
             if credit:
-                self.limiter.block_credits(retry if retry is not None else 3600)
+                self.limiter.block_credits(retry)
             if (
                 credit
                 or attempt >= self.config.burst_retries
@@ -355,7 +371,8 @@ class ProxyServer:
             ):
                 ticket.cancel(refund=True)  # the gateway refused it: nothing was spent
                 log.warning("proxy: upstream 429 passed on (credit=%s)", credit)
-                await response.start(head.status, head.reason, head.headers)
+                passed_on = without_retry_after(head.headers) if credit else head.headers
+                await response.start(head.status, head.reason, passed_on)
                 await response.write(body)
                 await response.end()
                 return

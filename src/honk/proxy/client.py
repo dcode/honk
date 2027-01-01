@@ -13,6 +13,7 @@ from typing import Any, cast
 from urllib.parse import urlsplit
 
 from honk.proxy import http
+from honk.proxy.limiter import fmt_wait
 from honk.proxy.server import USAGE_PATH
 
 type Snapshot = dict[str, Any]
@@ -82,7 +83,7 @@ def status_line(snapshot: Snapshot | None) -> str:
         elif share >= 0.8:
             parts.append(f"{label} {share:.0%}")
     if blocked:
-        parts.append(f"⛔ credits out for {fmt_count(round(blocked / 60))}m")
+        parts.append(f"⛔ credits out for {fmt_wait(blocked)}")
     return "proxy: " + (" · ".join(parts) or "ok")
 
 

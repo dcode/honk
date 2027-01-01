@@ -17,7 +17,7 @@ from honk import prefs
 from honk.config import default_config_path, log_dir
 from honk.proxy.client import fetch_usage, fmt_count, model_notes, rows
 from honk.proxy.ledger import CreditLedger
-from honk.proxy.limiter import Limiter
+from honk.proxy.limiter import Limiter, fmt_wait
 from honk.proxy.models import ModelCatalog
 from honk.proxy.server import serve
 
@@ -117,7 +117,7 @@ def cmd_status(config: ProxyConfig, console: Console) -> int:
         t.add_row(label, fmt_count(used), fmt_count(limit) if limit else "—", share)
     console.print(t)
     if blocked := float(snap.get("credits_blocked_for") or 0):
-        console.print(f"[red]gateway reported credits exhausted; {blocked / 60:.0f} min left[/red]")
+        console.print(f"[red]gateway reported credits exhausted; {fmt_wait(blocked)} left[/red]")
     if notes := model_notes(snap):
         m = Table(title="models")
         m.add_column("model")

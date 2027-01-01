@@ -131,6 +131,24 @@ async def test_tool_call_and_plan(config: Config, workspace: Path) -> None:
         assert "☑ look" in str(app.query_one(PlanWidget).render())
 
 
+async def test_spent_quota_is_an_error_not_a_hang(config: Config, workspace: Path) -> None:
+    """#52: the spinner used to run for as long as goose slept, up to three hours."""
+    app = make_app(config, workspace)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await wait_for(pilot, lambda: app.ready)
+        await submit(pilot, "backoff 3600s")
+        await wait_for(pilot, lambda: "Quota resets" in notices(app))
+        await wait_for(pilot, lambda: not app.busy)
+        error = app.query(SystemNotice).last()
+        assert error.has_class("error")
+        assert " ".join(plain(error.content).split()) == (
+            "Turn stopped: the provider refused the request, and goose would have waited 1h 0m "
+            "to retry. Daily credit limit exceeded: 5000000/5000000 credits used. Quota resets "
+            'in 3h 20m. Need a "higher" limit? Resend your prompt once the limit resets, or '
+            "switch model with Ctrl+O."
+        )
+
+
 async def test_permission_modal(config: Config, workspace: Path) -> None:
     app = make_app(config, workspace)
     async with app.run_test(size=(120, 40)) as pilot:

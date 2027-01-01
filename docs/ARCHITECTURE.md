@@ -129,6 +129,19 @@ config.py:      pydantic models loaded from TOML
   covered by this; they are governed by the permission prompts.)
 - **Agent stderr** goes to a per-run log under the platform log dir (`/log` shows it) so an
   unread pipe can never block the agent.
+- **A used-up quota ends the Turn** (#52). Goose answers a provider's 429 by sleeping for its
+  `Retry-After`, capped at an hour, before each of three retries, and says so only in its own log
+  file: nothing over ACP, nothing on stderr. `agent/goose_log.py` follows that log
+  (`logs/cli/<start date>/*.log` in goose's state dir) for the length of a Turn. When goose
+  announces a **Provider wait** of more than two minutes for this session, `AgentSession.prompt`
+  sends `session/cancel` and raises `ProviderWaitError` with the provider's own text. Shorter
+  waits (per-minute limits) are left to goose, and so are its background calls, such as naming
+  the session, which log no session id. Behind the rate-limit proxy this isn't needed: a credit
+  429 has no `Retry-After` there (ADR-0003), so goose itself gives up within seconds. Limits: the
+  log's path and wording are goose internals (read from 1.61.1, same in 1.64.0; its Vertex AI
+  provider has a retry loop of its own with other wording). The log of a goose in a container or on
+  another host can't be seen, and with `RUST_LOG=warn` or less in goose's environment the log lacks
+  the session id. In all of these the old behaviour remains: the spinner runs until Esc.
 - **MCP Apps are detected, not hosted (yet).** Goose flags a tool result that has an
   interactive UI with `_meta.goose.mcpApp` on its `tool_call_update` (and strips any copy an MCP
   server injects itself). `agent/apps.py` parses it defensively, since it's an unstable extension,

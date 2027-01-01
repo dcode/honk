@@ -85,6 +85,11 @@ Terms used in honk's code, issues and docs. Use these words, not synonyms.
   with per-model weights from `/v1/models` `credit_weights`. Budgeted over a rolling 24 hours.
   *Avoid:* "cost", "spend" (no money is involved).
 
+**Provider wait**
+: Goose sleeping for a 429's `Retry-After` before it retries a model call, silent over ACP. One
+  longer than two minutes means a used-up quota, not a Burst limit, and ends the Turn with an
+  error (#52).
+
 **Burst limit**
 : Any per-minute quota (requests or tokens per minute) or the concurrency cap. The proxy
   waits for these, and retries upstream 429s for them. Contrast with the daily credit

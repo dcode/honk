@@ -27,6 +27,7 @@ from acp.schema import (
 
 from honk import __version__
 from honk.agent.client import HonkClient
+from honk.agent.goose_log import GooseLog
 from honk.agent.options import find_option, resolve_value
 from honk.config import log_dir
 
@@ -35,6 +36,7 @@ if TYPE_CHECKING:
     from acp.interfaces import Client
 
     from honk.agent.client import ClientEvents
+    from honk.agent.goose_log import ProviderWait
     from honk.agent.prompt import PromptBlock
     from honk.config import ClientConfig, Config
 
@@ -51,6 +53,14 @@ class OptionUnavailableError(RuntimeError):
     def __init__(self, key: str) -> None:
         super().__init__(f"this agent doesn't offer a {key} choice over ACP")
         self.key = key
+
+
+class ProviderWaitError(RuntimeError):
+    """The Turn was ended because goose was about to sit out a long Provider wait (#52)."""
+
+    def __init__(self, wait: ProviderWait) -> None:
+        super().__init__(wait.details)
+        self.wait = wait
 
 
 @dataclass(frozen=True, slots=True)
@@ -146,6 +156,7 @@ class AgentSession:
         self.session_id: str | None = None
         self.modes: SessionModeState | None = None
         self.config_options: list[ConfigOption] = []
+        self._created = datetime.now()
         self.stderr_log = log_dir() / f"agent-{datetime.now():%Y%m%d-%H%M%S}-{os.getpid()}.log"
 
     # ------------------------------------------------------------ properties
@@ -179,20 +190,23 @@ class AgentSession:
         return bool(session_caps and session_caps.list is not None)
 
     # ------------------------------------------------------------ lifecycle
+    def _agent_env(self) -> dict[str, str]:
+        env = {**os.environ, **self.config.agent.env}
+        if self.config.proxy.enabled:  # route the agent's provider through the proxy (#24)
+            env[self.config.proxy.agent_host_env] = self.config.proxy.base_url
+        return env
+
     async def start(self) -> InitializeResponse:
         argv = resolve_command(self.config.agent.command)
         self.stderr_log.parent.mkdir(parents=True, exist_ok=True)
         stderr = self._stack.enter_context(self.stderr_log.open("ab"))
-        env = {**os.environ, **self.config.agent.env}
-        if self.config.proxy.enabled:  # route the agent's provider through the proxy (#24)
-            env[self.config.proxy.agent_host_env] = self.config.proxy.base_url
         try:
             conn, proc = await self._stack.enter_async_context(
                 spawn_agent_process(
                     cast("Client", self.client),
                     argv[0],
                     *argv[1:],
-                    env=env,
+                    env=self._agent_env(),
                     cwd=self.cwd,
                     transport_kwargs={"stderr": stderr.fileno()},
                 )
@@ -273,10 +287,14 @@ class AgentSession:
         return out[:limit]
 
     async def prompt(self, blocks: list[PromptBlock]) -> PromptResponse:
+        """Run one Turn. Raises :class:`ProviderWaitError` rather than sit out a used-up quota."""
         if self.session_id is None:
             await self.new_session()
         assert self.session_id is not None  # noqa: S101
+        goose_log = GooseLog(self._agent_env(), self._created)
+        await asyncio.to_thread(goose_log.skip_to_end)
         self.client.begin_turn()
+        watch = asyncio.create_task(self._cancel_on_long_wait(goose_log, self.session_id))
         try:
             resp = await self.conn.prompt(
                 session_id=self.session_id, prompt=cast("list[Any]", blocks)
@@ -284,8 +302,16 @@ class AgentSession:
             # Updates sent before the response may still be queued; apply them first.
             await self.client.drain_updates()
         finally:
+            watch.cancel()
             self.client.end_turn()
+        if resp.stop_reason == "cancelled" and watch.done():
+            raise ProviderWaitError(watch.result())
         return resp
+
+    async def _cancel_on_long_wait(self, goose_log: GooseLog, session_id: str) -> ProviderWait:
+        wait = await goose_log.long_wait(session_id)
+        await self.cancel()
+        return wait
 
     async def cancel(self) -> None:
         if self.session_id is not None and self._conn is not None:

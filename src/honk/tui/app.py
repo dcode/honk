@@ -22,10 +22,11 @@ from honk.agent.client import PermissionDecision
 from honk.agent.options import choices as option_choices
 from honk.agent.options import find_option
 from honk.agent.prompt import Mention, PromptParts, build_prompt, parse_mentions
-from honk.agent.session import AgentSession, AgentStartError
+from honk.agent.session import AgentSession, AgentStartError, ProviderWaitError
 from honk.clipboard import copy_with_helpers, helper_routes
 from honk.ide import EditorSnapshot, collect_context, open_in_editor
 from honk.proxy.client import fetch_usage, model_notes, status_line
+from honk.proxy.limiter import fmt_wait
 from honk.tui.commands import CommandRouter
 from honk.tui.resume import Startup
 from honk.tui.screens import (
@@ -387,6 +388,13 @@ class HonkApp(App[None]):
         self.busy = True
         try:
             resp = await self.session.prompt(blocks)
+        except ProviderWaitError as exc:
+            await self.notice(
+                "Turn stopped: the provider refused the request, and goose would have waited "
+                f"{fmt_wait(exc.wait.seconds)} to retry.\n{exc.wait.details}\n"
+                "Resend your prompt once the limit resets, or switch model with Ctrl+O.",
+                "error",
+            )
         except Exception as exc:
             await self.notice(f"Prompt failed: {exc}", "error")
         else:

@@ -1,7 +1,7 @@
 # ADR-0003: A local proxy enforces the gateway's rate limits
 
 - **Status:** Accepted
-- **Date:** 2026-11-30
+- **Date:** 2026-11-30, amended 2027-01-01 (#52: points 2 and 6)
 - **Deciders:** dcode (#24)
 
 ## Context
@@ -29,6 +29,10 @@ client (goose under honk, goose in Obsidian) points at it with a provider host v
    streamed chat completions it asks for `stream_options.include_usage`.
 2. **Waiting vs failing.** Per-minute limits and concurrency *wait*, up to `max_wait`.
    The daily credit budget *fails fast* with a 429, because waiting hours is useless.
+   A credit 429, ours or the gateway's passed on, carries **no `Retry-After`**: goose sleeps
+   for it (capped at an hour) before each of three retries, so the turn hung instead of
+   failing. Without it goose gives up after about 7 s and shows the message of the proxy's
+   last refusal, which says when the credits reset if the gateway did.
 3. **The gateway is authoritative.** Limits from its `X-RateLimit-*` headers replace the
    configured ones (with a logged warning). A `Remaining: 0` blocks that dimension until
    its `Reset`. A credit 429 from upstream blocks paid requests until `retry_after`.
@@ -37,8 +41,10 @@ client (goose under honk, goose in Obsidian) points at it with a provider host v
 5. **Weights come from the gateway.** `/v1/models` `credit_weights` are fetched with the
    client's own key and cached. `[proxy.multipliers]` overrides them. Unknown models are
    charged the highest weight seen.
-6. **The proxy's own 429s look like the gateway's**: the same error body and headers, plus
-   `X-Honk-Proxy: limited`.
+6. **The proxy's own 429s look like the gateway's**: the same error body and headers (except
+   `Retry-After` on a credit 429, see 2), plus `X-Honk-Proxy: limited`. HTTP 402, which goose
+   never retries, was considered for credits, but goose replaces its message with a generic
+   "add more credits" and drops the reset time.
 7. **Stdlib only**: asyncio HTTP/1.1 with one request per connection. TLS is via `ssl` with
    an optional `ca_file`, and `HTTPS_PROXY` is reached via `CONNECT`.
 8. **Daily credits survive restarts** in a SQLite ledger in the state dir.

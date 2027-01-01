@@ -17,15 +17,21 @@ Run as: ``python tests/fake_agent.py``. Behaviour is keyed off the prompt text:
 * ``app``              -> a tool call whose result advertises an MCP App (goose
                           ``_meta.goose.mcpApp``), plus one with malformed app metadata
 * ``slow``             -> waits until cancelled
+* ``backoff <delay> [<hold> [<session>]]`` -> like goose after a 429: logs that it will retry in
+                          <delay> (a Rust ``Duration``: ``3600s``, ``1.5s``), then says nothing
+                          over ACP until cancelled, or for <hold> seconds (default 60)
 * ``fail``             -> raises an internal error
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import shlex
 import sys
+from datetime import datetime
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from acp import PROTOCOL_VERSION, RequestError, run_agent
@@ -92,6 +98,31 @@ PAST_SESSIONS = [
     ("old-1", "", "2026-12-11T09:00:00Z", 4, "small"),
 ]
 """What session/list returns: (id, title, updated_at, message count, model), newest first."""
+
+
+def log_backoff(session_id: str, delay: str) -> None:
+    """Append what goose 1.61.1 logs before sleeping on a 429 (the line in #52)."""
+    now = datetime.now()
+    root = Path(os.environ["GOOSE_PATH_ROOT"]) / "state" / "logs" / "cli" / f"{now:%Y-%m-%d}"
+    root.mkdir(parents=True, exist_ok=True)
+    details = (
+        "Daily credit limit exceeded: 5000000/5000000 credits used. Quota resets in 3h 20m. "
+        r"Need a \"higher\" limit?"  # as Rust's Debug escapes it
+    )
+    span = {"session.id": session_id, "name": "stream_response_from_provider"}
+    line = {
+        "timestamp": f"{now.isoformat()}Z",
+        "level": "WARN",
+        "fields": {
+            "message": "Request failed, retrying (1/3): RateLimitExceeded "
+            f'{{ details: "{details}", retry_delay: Some({delay}) }}'
+        },
+        "target": "oi_kit_provider_types::retry",
+        "span": span,
+        "spans": [{"session.id": session_id, "name": "reply"}, span],
+    }
+    with (root / f"20261229_{os.getpid()}.log").open("a", encoding="utf-8") as log:
+        log.write(json.dumps(line) + "\n")
 
 
 class FakeAgent:
@@ -474,6 +505,15 @@ class FakeAgent:
             await self.say(sid, "waiting")
             await ev.wait()
             return PromptResponse(stop_reason="cancelled")
+        elif cmd == "backoff":
+            args = rest.split()
+            log_backoff(args[2] if len(args) > 2 else sid, args[0])
+            try:
+                await asyncio.wait_for(ev.wait(), float(args[1]) if len(args) > 1 else 60)
+            except TimeoutError:
+                await self.say(sid, "recovered")
+            else:
+                return PromptResponse(stop_reason="cancelled")
         elif cmd == "fail":
             raise RequestError.internal_error({"why": "requested"})
         else:
